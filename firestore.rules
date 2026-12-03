@@ -1,0 +1,353 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDialCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidDialCode(data.dialCode) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidContactEntry(data, userId) {
+      return data.ownerId is string && data.ownerId == userId &&
+             isValidId(data.contactUid) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidDialCode(data.dialCode) &&
+             data.speedDialSlot is int && data.speedDialSlot >= 0 && data.speedDialSlot <= 9 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDialCodeMapping(data, dialCode) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidDialCode(data.dialCode) && data.dialCode == dialCode &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCallRoom(data, roomId) {
+      return isValidId(data.hostUid) &&
+             data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
+             isValidDialCode(data.roomCode) && data.roomCode == roomId &&
+             data.callMode in ['VOICE', 'VIDEO'] &&
+             data.status in ['ACTIVE', 'ENDED'] &&
+             data.participantUids is list &&
+             data.participantUids.size() >= 0 &&
+             data.participantUids.size() <= 4 &&
+             (data.participantUids.size() == 0 || data.participantUids[0] is string) &&
+             data.maxParticipants is int && data.maxParticipants == 4 &&
+             data.lowDataMode is bool &&
+             data.noiseCancellationEnabled is bool &&
+             data.spatialAudioEnabled is bool &&
+             data.e2eeFingerprint is string && data.e2eeFingerprint.size() >= 8 && data.e2eeFingerprint.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoomParticipant(data, participantUid) {
+      return data.uid is string && data.uid == participantUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.audioMuted is bool &&
+             data.videoEnabled is bool &&
+             data.spatialSlot is int && data.spatialSlot >= 0 && data.spatialSlot <= 3 &&
+             data.noiseCancellationActive is bool &&
+             data.networkQuality in ['EXCELLENT', 'GOOD', 'LOW_DATA'] &&
+             isValidTimestamp(data.joinedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWebRtcSignal(data) {
+      return isValidId(data.fromUid) && data.fromUid == request.auth.uid &&
+             isValidId(data.toUid) && data.toUid != request.auth.uid &&
+             data.signalType in ['OFFER', 'ANSWER', 'ICE'] &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 32768 &&
+             (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 64)) &&
+             (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCallInvite(data) {
+      return isValidId(data.callerUid) &&
+             data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 60 &&
+             isValidId(data.calleeUid) &&
+             isValidDialCode(data.roomId) &&
+             data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
+             data.callMode in ['VOICE', 'VIDEO'] &&
+             data.status in ['RINGING', 'ACCEPTED', 'DECLINED', 'CANCELLED', 'ENDED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTIONS ---
+
+    // 1. Private User Profile (PII isolated to owner)
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'dialCode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dialCode', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dialCode', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // 2. Owner-scoped saved contacts & keypad speed-dial entries
+      match /contacts/{contactId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(contactId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['ownerId', 'contactUid', 'displayName', 'dialCode', 'speedDialSlot', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerId', 'contactUid', 'displayName', 'dialCode', 'speedDialSlot', 'createdAt', 'updatedAt']) &&
+                         isValidContactEntry(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(contactId) &&
+                         request.auth.uid == userId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().contactUid == existing().contactUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidContactEntry(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'dialCode', 'speedDialSlot', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(contactId) && request.auth.uid == userId;
+      }
+    }
+
+    // 3. 6-digit Dial Code Lookup (get by exact code only; no list scraping)
+    match /dial_codes/{dialCode} {
+      allow get: if isSignedIn() && isValidDialCode(dialCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidDialCode(dialCode) &&
+                       incoming().keys().hasAll(['ownerUid', 'displayName', 'dialCode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'displayName', 'dialCode', 'createdAt', 'updatedAt']) &&
+                       isValidDialCodeMapping(incoming(), dialCode);
+
+      allow update: if isSignedIn() &&
+                       isValidDialCode(dialCode) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().dialCode == existing().dialCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidDialCodeMapping(incoming(), dialCode) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidDialCode(dialCode) && existing().ownerUid == request.auth.uid;
+    }
+
+    // 4. Encrypted 4-Participant Group Call Rooms
+    match /call_rooms/{roomId} {
+      // Any signed-in user with the exact 6-digit room code or QR invite can fetch room metadata
+      allow get: if isSignedIn() && isValidDialCode(roomId);
+      // List queries must filter strictly by participantUids containing the signed-in user
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn() &&
+                       isValidDialCode(roomId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       request.auth.uid in incoming().participantUids &&
+                       incoming().participantUids.size() >= 1 &&
+                       incoming().participantUids.size() <= 4 &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll([
+                         'hostUid', 'roomName', 'roomCode', 'callMode', 'status',
+                         'participantUids', 'maxParticipants', 'lowDataMode',
+                         'noiseCancellationEnabled', 'spatialAudioEnabled',
+                         'e2eeFingerprint', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostUid', 'roomName', 'roomCode', 'callMode', 'status',
+                         'participantUids', 'maxParticipants', 'lowDataMode',
+                         'noiseCancellationEnabled', 'spatialAudioEnabled',
+                         'e2eeFingerprint', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCallRoom(incoming(), roomId);
+
+      // Action-based updates with terminal state locking when ENDED
+      allow update: if isSignedIn() &&
+                       isValidDialCode(roomId) &&
+                       existing().status == 'ACTIVE' &&
+                       isValidCallRoom(incoming(), roomId) &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().maxParticipants == existing().maxParticipants &&
+                       incoming().e2eeFingerprint == existing().e2eeFingerprint &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Join or Leave participantUids (strictly capped <= 4)
+                         (
+                           (request.auth.uid in incoming().participantUids || request.auth.uid in existing().participantUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'updatedAt'])
+                         ) ||
+                         // Action 2: Active participant updates audio/video/efficiency settings
+                         (
+                           request.auth.uid in existing().participantUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['callMode', 'lowDataMode', 'noiseCancellationEnabled', 'spatialAudioEnabled', 'updatedAt'])
+                         ) ||
+                         // Action 3: Host ends the call room
+                         (
+                           request.auth.uid == existing().hostUid &&
+                           incoming().status == 'ENDED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantUids', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidDialCode(roomId) && existing().hostUid == request.auth.uid;
+
+      // 4a. Live Participant Media & Spatial State
+      match /participants/{participantUid} {
+        allow get: if isSignedIn() &&
+                      isValidId(participantUid) &&
+                      (
+                        request.auth.uid == participantUid ||
+                        request.auth.uid in get(/databases/$(database)/documents/call_rooms/$(roomId)).data.participantUids
+                      );
+
+        allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(participantUid) &&
+                         request.auth.uid == participantUid &&
+                         exists(/databases/$(database)/documents/call_rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/call_rooms/$(roomId)).data.participantUids &&
+                         incoming().keys().hasAll([
+                           'uid', 'displayName', 'audioMuted', 'videoEnabled',
+                           'spatialSlot', 'noiseCancellationActive', 'networkQuality',
+                           'joinedAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'uid', 'displayName', 'audioMuted', 'videoEnabled',
+                           'spatialSlot', 'noiseCancellationActive', 'networkQuality',
+                           'joinedAt', 'updatedAt'
+                         ]) &&
+                         isValidRoomParticipant(incoming(), participantUid);
+
+        allow update: if isSignedIn() &&
+                         isValidId(participantUid) &&
+                         request.auth.uid == participantUid &&
+                         incoming().uid == existing().uid &&
+                         incoming().joinedAt == existing().joinedAt &&
+                         isValidRoomParticipant(incoming(), participantUid) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'audioMuted', 'videoEnabled', 'spatialSlot',
+                           'noiseCancellationActive', 'networkQuality', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(participantUid) && request.auth.uid == participantUid;
+      }
+
+      // 4b. Peer-to-Peer WebRTC SDP / ICE Signaling Packets
+      match /signals/{signalId} {
+        allow get, list: if isSignedIn() &&
+                            (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidId(signalId) &&
+                         exists(/databases/$(database)/documents/call_rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/call_rooms/$(roomId)).data.participantUids &&
+                         incoming().keys().hasAll(['fromUid', 'toUid', 'signalType', 'payload', 'createdAt']) &&
+                         incoming().keys().hasOnly(['fromUid', 'toUid', 'signalType', 'payload', 'sdpMid', 'sdpMLineIndex', 'createdAt']) &&
+                         isValidWebRtcSignal(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(signalId) &&
+                         (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      }
+    }
+
+    // 5. Incoming Call Ring Alerts & Invitations
+    match /call_invites/{inviteId} {
+      allow get: if isSignedIn() &&
+                    isValidId(inviteId) &&
+                    (existing().calleeUid == request.auth.uid || existing().callerUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.calleeUid == request.auth.uid || resource.data.callerUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       incoming().callerUid == request.auth.uid &&
+                       incoming().status == 'RINGING' &&
+                       incoming().keys().hasAll([
+                         'callerUid', 'callerName', 'calleeUid', 'roomId',
+                         'roomName', 'callMode', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'callerUid', 'callerName', 'calleeUid', 'roomId',
+                         'roomName', 'callMode', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCallInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       existing().status == 'RINGING' &&
+                       incoming().callerUid == existing().callerUid &&
+                       incoming().callerName == existing().callerName &&
+                       incoming().calleeUid == existing().calleeUid &&
+                       incoming().roomId == existing().roomId &&
+                       incoming().roomName == existing().roomName &&
+                       incoming().callMode == existing().callMode &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidCallInvite(incoming()) &&
+                       (
+                         (request.auth.uid == existing().calleeUid && incoming().status in ['ACCEPTED', 'DECLINED']) ||
+                         (request.auth.uid == existing().callerUid && incoming().status in ['CANCELLED', 'ENDED'])
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       (existing().calleeUid == request.auth.uid || existing().callerUid == request.auth.uid);
+    }
+  }
+}

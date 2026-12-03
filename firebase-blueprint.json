@@ -1,0 +1,171 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and personal QuadCall dial code",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Display name shown in calls" },
+        "email": { "type": "string", "description": "Private user email" },
+        "dialCode": { "type": "string", "description": "6-digit personal QuadCall dial code" },
+        "photoUrl": { "type": "string", "description": "Optional profile photo URL" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "dialCode", "createdAt", "updatedAt"]
+    },
+    "ContactEntry": {
+      "title": "ContactEntry",
+      "description": "Saved friend or speed-dial contact owned by a user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "contactUid": { "type": "string", "description": "Target user UID" },
+        "displayName": { "type": "string", "description": "Friend display name" },
+        "dialCode": { "type": "string", "description": "6-digit dial code of friend" },
+        "speedDialSlot": { "type": "integer", "description": "Optional keypad speed dial digit 1..9 (0 if unset)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["ownerId", "contactUid", "displayName", "dialCode", "speedDialSlot", "createdAt", "updatedAt"]
+    },
+    "DialCodeMapping": {
+      "title": "DialCodeMapping",
+      "description": "Lookup record mapping a 6-digit dial code to a non-PII user display card",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of code owner" },
+        "displayName": { "type": "string", "description": "Public display name for caller ID" },
+        "dialCode": { "type": "string", "description": "6-digit dial code matching doc ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["ownerUid", "displayName", "dialCode", "createdAt", "updatedAt"]
+    },
+    "CallRoom": {
+      "title": "CallRoom",
+      "description": "Encrypted WebRTC group call room capped at 4 participants with screen sharing disabled",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "roomName": { "type": "string", "description": "Human-readable room name" },
+        "roomCode": { "type": "string", "description": "6-digit numeric room code matching doc ID" },
+        "callMode": { "type": "string", "enum": ["VOICE", "VIDEO"], "description": "Voice or Video mode only" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ENDED"], "description": "Room lifecycle state" },
+        "participantUids": { "type": "array", "description": "Bounded list of up to 4 participant UIDs" },
+        "maxParticipants": { "type": "integer", "description": "Strictly 4 participants maximum" },
+        "lowDataMode": { "type": "boolean", "description": "Whether adaptive bitrate caps to low-data profile" },
+        "noiseCancellationEnabled": { "type": "boolean", "description": "Deep-learning / DSP noise cancellation active" },
+        "spatialAudioEnabled": { "type": "boolean", "description": "3D directional spatial audio soundstage active" },
+        "e2eeFingerprint": { "type": "string", "description": "Deterministic DTLS-SRTP room verification fingerprint" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "hostUid",
+        "roomName",
+        "roomCode",
+        "callMode",
+        "status",
+        "participantUids",
+        "maxParticipants",
+        "lowDataMode",
+        "noiseCancellationEnabled",
+        "spatialAudioEnabled",
+        "e2eeFingerprint",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomParticipant": {
+      "title": "RoomParticipant",
+      "description": "Live media and spatial state of an individual participant inside a call room",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Participant Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Participant display name" },
+        "audioMuted": { "type": "boolean", "description": "Microphone mute state" },
+        "videoEnabled": { "type": "boolean", "description": "Camera stream state" },
+        "spatialSlot": { "type": "integer", "description": "3D audio seat index 0..3" },
+        "noiseCancellationActive": { "type": "boolean", "description": "Participant AI noise suppression state" },
+        "networkQuality": { "type": "string", "enum": ["EXCELLENT", "GOOD", "LOW_DATA"], "description": "Adaptive bitrate profile" },
+        "joinedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on join" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on state change" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "audioMuted",
+        "videoEnabled",
+        "spatialSlot",
+        "noiseCancellationActive",
+        "networkQuality",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "WebRtcSignal": {
+      "title": "WebRtcSignal",
+      "description": "Peer-to-peer WebRTC SDP offer, answer, or ICE candidate signaling packet",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "description": "Sender UID" },
+        "toUid": { "type": "string", "description": "Recipient UID" },
+        "signalType": { "type": "string", "enum": ["OFFER", "ANSWER", "ICE"], "description": "WebRTC signal type" },
+        "payload": { "type": "string", "description": "SDP string or serialized ICE candidate fields" },
+        "sdpMid": { "type": "string", "description": "Optional ICE sdpMid" },
+        "sdpMLineIndex": { "type": "integer", "description": "Optional ICE sdpMLineIndex" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" }
+      },
+      "required": ["fromUid", "toUid", "signalType", "payload", "createdAt"]
+    },
+    "CallInvite": {
+      "title": "CallInvite",
+      "description": "Incoming group call ring alert sent to a friend",
+      "type": "object",
+      "properties": {
+        "callerUid": { "type": "string", "description": "Caller Firebase Auth UID" },
+        "callerName": { "type": "string", "description": "Caller display name" },
+        "calleeUid": { "type": "string", "description": "Recipient Firebase Auth UID" },
+        "roomId": { "type": "string", "description": "Target 4-person call room ID" },
+        "roomName": { "type": "string", "description": "Target call room display name" },
+        "callMode": { "type": "string", "enum": ["VOICE", "VIDEO"], "description": "Voice or Video mode" },
+        "status": { "type": "string", "enum": ["RINGING", "ACCEPTED", "DECLINED", "CANCELLED", "ENDED"], "description": "Invite state" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["callerUid", "callerName", "calleeUid", "roomId", "roomName", "callMode", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and personal dial code"
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/ContactEntry" },
+      "description": "User saved contacts and speed-dial slots"
+    },
+    "/dial_codes/{dialCode}": {
+      "schema": { "$ref": "#/entities/DialCodeMapping" },
+      "description": "6-digit dial code lookup without exposing user PII"
+    },
+    "/call_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/CallRoom" },
+      "description": "Active and ended 4-person encrypted WebRTC call rooms"
+    },
+    "/call_rooms/{roomId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/RoomParticipant" },
+      "description": "Per-participant live audio, video, and spatial state"
+    },
+    "/call_rooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/WebRtcSignal" },
+      "description": "Peer-to-peer WebRTC SDP and ICE candidate signaling messages"
+    },
+    "/call_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/CallInvite" },
+      "description": "Real-time incoming call alerts triggering high-volume ringtone notifications"
+    }
+  }
+}

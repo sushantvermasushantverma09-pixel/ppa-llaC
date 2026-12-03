@@ -1,0 +1,296 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_uid_001";
+const BOB_UID = "bob_uid_002";
+const CAROL_UID = "carol_uid_003";
+const DAVE_UID = "dave_uid_004";
+const EVE_UID = "eve_uid_005";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated user cannot read or write any QuadCall collection", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const past = new Date(Date.now() - 2000);
+  await assertFails(unauthDb.collection("call_rooms").doc("482910").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      dialCode: "112233",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(unauthDb.collection("call_invites").where("calleeUid", "==", ALICE_UID).get());
+});
+
+test("User profile & contacts isolate PII to owner and block cross-user access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      dialCode: "112233",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Cross-user PII read/write rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Hijacked",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Contacts subcollection CRUD scoped to owner
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("contacts").doc(BOB_UID).set({
+      ownerId: ALICE_UID,
+      contactUid: BOB_UID,
+      displayName: "Bob",
+      dialCode: "445566",
+      speedDialSlot: 1,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("contacts").get());
+});
+
+test("Dial codes support exact get lookup and forbid list scraping", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("dial_codes").doc("112233").set({
+      ownerUid: ALICE_UID,
+      displayName: "Alice",
+      dialCode: "112233",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("dial_codes").doc("112233").get());
+  await assertFails(bobDb.collection("dial_codes").get());
+  await assertFails(
+    bobDb.collection("dial_codes").doc("112233").update({
+      displayName: "Spoof",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Call room enforces 4-participant cap, query alignment, and terminal state locking", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").doc("482910").set({
+      hostUid: ALICE_UID,
+      roomName: "Design Sync",
+      roomCode: "482910",
+      callMode: "VIDEO",
+      status: "ACTIVE",
+      participantUids: [ALICE_UID],
+      maxParticipants: 4,
+      lowDataMode: false,
+      noiseCancellationEnabled: true,
+      spatialAudioEnabled: true,
+      e2eeFingerprint: "9F2A-41C8-E01B-77D3",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Unfiltered list fails; participant-scoped list succeeds
+  await assertFails(aliceDb.collection("call_rooms").get());
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").where("participantUids", "array-contains", ALICE_UID).get()
+  );
+
+  // Joining up to 4 succeeds
+  await assertSucceeds(
+    bobDb.collection("call_rooms").doc("482910").update({
+      participantUids: [ALICE_UID, BOB_UID, CAROL_UID, DAVE_UID],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 5th participant is strictly rejected by rules
+  await assertFails(
+    eveDb.collection("call_rooms").doc("482910").update({
+      participantUids: [ALICE_UID, BOB_UID, CAROL_UID, DAVE_UID, EVE_UID],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Shadow update with extra field rejected
+  await assertFails(
+    aliceDb.collection("call_rooms").doc("482910").update({
+      isVerified: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Host ends room -> terminal state locks further updates
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").doc("482910").update({
+      status: "ENDED",
+      participantUids: [],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("call_rooms").doc("482910").update({
+      participantUids: [BOB_UID],
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Room participants and WebRTC signals validate room membership and sender identity", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").doc("550123").set({
+      hostUid: ALICE_UID,
+      roomName: "Standup",
+      roomCode: "550123",
+      callMode: "VOICE",
+      status: "ACTIVE",
+      participantUids: [ALICE_UID, BOB_UID],
+      maxParticipants: 4,
+      lowDataMode: false,
+      noiseCancellationEnabled: true,
+      spatialAudioEnabled: true,
+      e2eeFingerprint: "1A2B-3C4D-5E6F-7081",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Participant docs
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").doc("550123").collection("participants").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      audioMuted: false,
+      videoEnabled: false,
+      spatialSlot: 0,
+      noiseCancellationActive: true,
+      networkQuality: "EXCELLENT",
+      joinedAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("call_rooms").doc("550123").collection("participants").doc(ALICE_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("call_rooms").doc("550123").collection("participants").doc(ALICE_UID).get()
+  );
+
+  // WebRTC signals
+  await assertSucceeds(
+    aliceDb.collection("call_rooms").doc("550123").collection("signals").doc("sig_1").set({
+      fromUid: ALICE_UID,
+      toUid: BOB_UID,
+      signalType: "OFFER",
+      payload: "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("call_rooms").doc("550123").collection("signals").where("toUid", "==", BOB_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("call_rooms").doc("550123").collection("signals").where("toUid", "==", BOB_UID).get()
+  );
+});
+
+test("Call invites allow caller to ring callee and callee to accept/decline only once", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const past = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    aliceDb.collection("call_invites").doc("inv_1").set({
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      calleeUid: BOB_UID,
+      roomId: "482910",
+      roomName: "Design Sync",
+      callMode: "VIDEO",
+      status: "RINGING",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("call_invites").where("calleeUid", "==", BOB_UID).get());
+  await assertFails(eveDb.collection("call_invites").doc("inv_1").get());
+
+  // Callee accepts invite
+  await assertSucceeds(
+    bobDb.collection("call_invites").doc("inv_1").update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Terminal state prevents re-transitioning ACCEPTED -> DECLINED
+  await assertFails(
+    bobDb.collection("call_invites").doc("inv_1").update({
+      status: "DECLINED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

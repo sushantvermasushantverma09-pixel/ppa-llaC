@@ -1,0 +1,599 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dialpad
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.example.data.firestore.QuadCallRepository
+import com.example.data.model.AppPreferences
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.service.CallNotificationService
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.attemptAutoSignIn
+import com.example.ui.auth.signOut
+import com.example.ui.components.IncomingCallBanner
+import com.example.ui.screens.ActiveCallScreen
+import com.example.ui.screens.DialerKeypadScreen
+import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.QrInviteScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.QuadCallTheme
+import com.example.ui.viewmodel.QuadCallViewModel
+import com.example.util.QrCodeHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+
+@Serializable
+data object HomeRoute
+
+@Serializable
+data object KeypadRoute
+
+@Serializable
+data object QrRoute
+
+@Serializable
+data object SettingsRoute
+
+@Serializable
+data class ActiveCallRoute(val roomCode: String)
+
+private data class TopLevelDestination(
+    val route: Any,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private data class PendingCallIntent(
+    val roomCode: String,
+    val inviteId: String? = null,
+    val fromAnswerAction: Boolean = false
+)
+
+class MainActivity : ComponentActivity() {
+
+    private var pendingCallIntent by mutableStateOf<PendingCallIntent?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
+
+        val prefsRepo = UserPreferencesRepository(applicationContext)
+
+        setContent {
+            val prefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(
+                initialValue = AppPreferences()
+            )
+            QuadCallTheme(themeMode = prefs.themeMode) {
+                QuadCallRoot(
+                    prefsRepo = prefsRepo,
+                    pendingCallIntent = pendingCallIntent,
+                    onConsumePendingRoom = { pendingCallIntent = null }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val dataString = intent.dataString
+        if (dataString != null) {
+            val parsed = QrCodeHelper.parseInvitePayload(dataString)
+            if (parsed != null) {
+                pendingCallIntent = PendingCallIntent(roomCode = parsed.roomCode)
+                return
+            }
+        }
+        val extraRoom = intent.getStringExtra(CallNotificationService.EXTRA_ROOM_CODE)
+        val extraInviteId = intent.getStringExtra(CallNotificationService.EXTRA_INVITE_ID)
+        val isAnswerAction = intent.action == CallNotificationService.ACTION_ANSWER_CALL
+        if (!extraRoom.isNullOrBlank() && extraRoom.length == 6) {
+            pendingCallIntent = PendingCallIntent(
+                roomCode = extraRoom,
+                inviteId = extraInviteId,
+                fromAnswerAction = isAnswerAction
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuadCallRoot(
+    prefsRepo: UserPreferencesRepository,
+    pendingCallIntent: PendingCallIntent?,
+    onConsumePendingRoom: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = CredentialManager.create(context),
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        )
+    } else {
+        key(user.uid) {
+            AuthenticatedQuadCallApp(
+                currentUserId = user.uid,
+                userEmail = user.email,
+                prefsRepo = prefsRepo,
+                pendingCallIntent = pendingCallIntent,
+                onConsumePendingRoom = onConsumePendingRoom
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedQuadCallApp(
+    currentUserId: String,
+    userEmail: String?,
+    prefsRepo: UserPreferencesRepository,
+    pendingCallIntent: PendingCallIntent?,
+    onConsumePendingRoom: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: QuadCallViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                QuadCallViewModel(
+                    repository = QuadCallRepository(db),
+                    prefsRepository = prefsRepo,
+                    appContext = app.applicationContext,
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {}
+
+    LaunchedEffect(currentUserId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
+    val contactsState by viewModel.contacts.collectAsStateWithLifecycle()
+    val activeRoomsState by viewModel.activeRooms.collectAsStateWithLifecycle()
+    val incomingInvite by viewModel.incomingInvite.collectAsStateWithLifecycle()
+    val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
+    val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
+
+    val navController = rememberNavController()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = navBackStackEntry?.destination
+    val isInActiveCall = currentDestination?.hasRoute<ActiveCallRoute>() == true
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvents.collectLatest { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.navigateToCallEvent.collectLatest { roomCode ->
+            navController.navigate(ActiveCallRoute(roomCode)) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.callEndedEvent.collectLatest {
+            if (navController.currentBackStackEntry?.destination?.hasRoute<ActiveCallRoute>() == true) {
+                navController.popBackStack()
+            }
+        }
+    }
+
+    LaunchedEffect(pendingCallIntent) {
+        if (pendingCallIntent != null) {
+            viewModel.handlePendingRoomIntent(
+                roomCode = pendingCallIntent.roomCode,
+                inviteId = pendingCallIntent.inviteId,
+                fromAnswerAction = pendingCallIntent.fromAnswerAction
+            ) { code ->
+                navController.navigate(ActiveCallRoute(code)) {
+                    launchSingleTop = true
+                }
+            }
+            onConsumePendingRoom()
+        }
+    }
+
+    val destinations = remember {
+        listOf(
+            TopLevelDestination(
+                route = HomeRoute,
+                labelRes = R.string.nav_rooms,
+                selectedIcon = Icons.Rounded.Groups,
+                unselectedIcon = Icons.Outlined.Groups,
+                testTag = "nav_rooms"
+            ),
+            TopLevelDestination(
+                route = KeypadRoute,
+                labelRes = R.string.nav_keypad,
+                selectedIcon = Icons.Rounded.Dialpad,
+                unselectedIcon = Icons.Outlined.Dialpad,
+                testTag = "nav_keypad"
+            ),
+            TopLevelDestination(
+                route = QrRoute,
+                labelRes = R.string.nav_qr,
+                selectedIcon = Icons.Rounded.QrCode2,
+                unselectedIcon = Icons.Outlined.QrCode2,
+                testTag = "nav_qr"
+            ),
+            TopLevelDestination(
+                route = SettingsRoute,
+                labelRes = R.string.nav_settings,
+                selectedIcon = Icons.Rounded.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                testTag = "nav_settings"
+            )
+        )
+    }
+
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val useNavigationRail = screenWidthDp >= 600
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            if (!isInActiveCall && !useNavigationRail) {
+                NavigationBar {
+                    destinations.forEach { dest ->
+                        val selected = when (dest.route) {
+                            is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                            is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
+                            is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
+                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                            else -> false
+                        }
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(dest.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = stringResource(dest.labelRes)
+                                )
+                            },
+                            label = { Text(stringResource(dest.labelRes)) },
+                            modifier = Modifier.testTag(dest.testTag)
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (!isInActiveCall && useNavigationRail) {
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                    destinations.forEach { dest ->
+                        val selected = when (dest.route) {
+                            is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                            is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
+                            is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
+                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                            else -> false
+                        }
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(dest.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = stringResource(dest.labelRes)
+                                )
+                            },
+                            label = { Text(stringResource(dest.labelRes)) },
+                            modifier = Modifier.testTag(dest.testTag)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                if (!isInActiveCall) {
+                    IncomingCallBanner(
+                        invite = incomingInvite,
+                        highVolumeActive = preferences.highVolumeRingtoneOverride,
+                        onAnswer = { invite -> viewModel.answerIncomingInvite(invite) },
+                        onDecline = { invite -> viewModel.declineIncomingInvite(invite) }
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = HomeRoute,
+                        modifier = if (isInActiveCall) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier
+                                .widthIn(max = 760.dp)
+                                .fillMaxSize()
+                        }
+                    ) {
+                        composable<HomeRoute> {
+                            HomeDashboardScreen(
+                                userProfileState = userProfileState,
+                                contactsState = contactsState,
+                                activeRoomsState = activeRoomsState,
+                                preferences = preferences,
+                                onToggleTheme = { viewModel.toggleThemeLightDark() },
+                                onCreateRoom = { roomName, mode ->
+                                    viewModel.createAndEnterRoom(roomName, mode) { code ->
+                                        navController.navigate(ActiveCallRoute(code))
+                                    }
+                                },
+                                onJoinRoom = { code ->
+                                    viewModel.joinRoomByCode(code) { joinedCode ->
+                                        navController.navigate(ActiveCallRoute(joinedCode))
+                                    }
+                                },
+                                onDialFriendCode = { dialCode, mode ->
+                                    viewModel.dialFriendByCode(dialCode, mode) { code ->
+                                        navController.navigate(ActiveCallRoute(code))
+                                    }
+                                },
+                                onAddContact = { dialCode, slot ->
+                                    viewModel.addContactByDialCode(dialCode, slot)
+                                },
+                                onRemoveContact = { contactId ->
+                                    viewModel.removeContact(contactId)
+                                },
+                                onTestIncomingAlert = {
+                                    viewModel.triggerTestIncomingAlert()
+                                },
+                                onCopiedToast = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+
+                        composable<KeypadRoute> {
+                            DialerKeypadScreen(
+                                contactsState = contactsState,
+                                onJoinRoomCode = { code ->
+                                    viewModel.joinRoomByCode(code) { joinedCode ->
+                                        navController.navigate(ActiveCallRoute(joinedCode))
+                                    }
+                                },
+                                onDialFriendCode = { dialCode, mode ->
+                                    viewModel.dialFriendByCode(dialCode, mode) { code ->
+                                        navController.navigate(ActiveCallRoute(code))
+                                    }
+                                },
+                                onToggleMuteShortcut = {
+                                    viewModel.toggleLocalMute()
+                                }
+                            )
+                        }
+
+                        composable<QrRoute> {
+                            QrInviteScreen(
+                                activeRoomsState = activeRoomsState,
+                                onRoomScanned = { scannedCode ->
+                                    viewModel.joinRoomByCode(scannedCode) { joinedCode ->
+                                        navController.navigate(ActiveCallRoute(joinedCode))
+                                    }
+                                },
+                                onCreateInstantQrRoom = { mode ->
+                                    viewModel.createAndEnterRoom("QR Invite Room", mode) { code ->
+                                        navController.navigate(ActiveCallRoute(code))
+                                    }
+                                },
+                                onCopiedToast = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+
+                        composable<SettingsRoute> {
+                            SettingsScreen(
+                                preferences = preferences,
+                                userEmail = userEmail,
+                                onSetThemeMode = { viewModel.setThemeMode(it) },
+                                onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
+                                onSetSpatialAudio = { viewModel.setSpatialAudio(it) },
+                                onSetLowDataMode = { viewModel.setLowDataMode(it) },
+                                onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
+                                onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
+                                onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
+                                onSignOut = {
+                                    signOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onBeforeSignOut = {
+                                            viewModel.leaveActiveCall()
+                                        }
+                                    )
+                                }
+                            )
+                        }
+
+                        composable<ActiveCallRoute> { backStackEntry ->
+                            val route = backStackEntry.toRoute<ActiveCallRoute>()
+                            ActiveCallScreen(
+                                roomCode = route.roomCode,
+                                currentUserId = currentUserId,
+                                callState = activeCallState,
+                                rtcState = rtcState,
+                                eglBase = viewModel.rtcEngine.eglBase,
+                                preferences = preferences,
+                                contactsState = contactsState,
+                                onAttachRoom = { hasMic, hasCam ->
+                                    viewModel.attachToCallRoom(route.roomCode, hasMic, hasCam)
+                                },
+                                onToggleMute = { viewModel.toggleLocalMute() },
+                                onToggleVideo = { hasCam -> viewModel.toggleLocalVideo(hasCam) },
+                                onSwitchCamera = { viewModel.switchCamera() },
+                                onToggleSpeaker = { viewModel.toggleSpeakerphone() },
+                                onToggleLowData = { viewModel.setLowDataMode(!preferences.lowDataMode) },
+                                onToggleAiNoise = { viewModel.setAiNoiseCancellation(!preferences.aiNoiseCancellation) },
+                                onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
+                                onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
+                                onLeaveCall = {
+                                    viewModel.leaveActiveCall()
+                                    navController.popBackStack()
+                                },
+                                onCopiedToast = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

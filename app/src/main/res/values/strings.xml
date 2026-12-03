@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">QuadCall</string>
+    <string name="tagline_encrypted">End-to-End Encrypted Group Calling</string>
+    <string name="auth_title">QuadCall</string>
+    <string name="auth_subtitle">Encrypted voice &amp; video calls for up to 4 people with AI noise cancellation</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="nav_rooms">Rooms</string>
+    <string name="nav_keypad">Keypad</string>
+    <string name="nav_qr">QR Invite</string>
+    <string name="nav_settings">Settings</string>
+    <string name="incoming_call_banner_title">Incoming Group Call — 4-Person Room</string>
+    <string name="incoming_call_banner_subtitle">End-to-End Encrypted Voice / Video Call</string>
+    <string name="action_answer">Answer</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_hangup">Leave</string>
+    <string name="screen_sharing_disabled_badge">Screen Sharing Disabled • Privacy Lock</string>
+    <string name="notif_channel_incoming_name">Incoming Group Calls</string>
+    <string name="notif_channel_incoming_desc">High-priority ring alerts with Answer and Decline actions</string>
+    <string name="notif_channel_ongoing_name">Active Group Calls</string>
+    <string name="notif_channel_ongoing_desc">Ongoing encrypted WebRTC call status</string>
+</resources>

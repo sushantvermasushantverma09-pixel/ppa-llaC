@@ -1,0 +1,6 @@
+{
+  "name": "QuadCall",
+  "description": "WebRTC-powered encrypted group voice and video calling for up to 4 participants with real-time noise cancellation, QR invites, and high-volume call alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,65 @@
+package com.example.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AppPreferences
+import com.example.data.model.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.quadCallDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "quadcall_preferences"
+)
+
+class UserPreferencesRepository(context: Context) {
+    private val dataStore = context.applicationContext.quadCallDataStore
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val AI_NOISE_CANCELLATION = booleanPreferencesKey("ai_noise_cancellation")
+        val SPATIAL_AUDIO = booleanPreferencesKey("spatial_audio")
+        val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
+        val HIGH_VOLUME_RINGTONE = booleanPreferencesKey("high_volume_ringtone_override")
+        val VIBRATE_ON_INCOMING = booleanPreferencesKey("vibrate_on_incoming")
+    }
+
+    val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
+        AppPreferences(
+            themeMode = ThemeMode.fromString(prefs[Keys.THEME_MODE]),
+            aiNoiseCancellation = prefs[Keys.AI_NOISE_CANCELLATION] ?: true,
+            spatialAudio = prefs[Keys.SPATIAL_AUDIO] ?: true,
+            lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false,
+            highVolumeRingtoneOverride = prefs[Keys.HIGH_VOLUME_RINGTONE] ?: true,
+            vibrateOnIncoming = prefs[Keys.VIBRATE_ON_INCOMING] ?: true
+        )
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAiNoiseCancellation(enabled: Boolean) {
+        dataStore.edit { it[Keys.AI_NOISE_CANCELLATION] = enabled }
+    }
+
+    suspend fun setSpatialAudio(enabled: Boolean) {
+        dataStore.edit { it[Keys.SPATIAL_AUDIO] = enabled }
+    }
+
+    suspend fun setLowDataMode(enabled: Boolean) {
+        dataStore.edit { it[Keys.LOW_DATA_MODE] = enabled }
+    }
+
+    suspend fun setHighVolumeRingtoneOverride(enabled: Boolean) {
+        dataStore.edit { it[Keys.HIGH_VOLUME_RINGTONE] = enabled }
+    }
+
+    suspend fun setVibrateOnIncoming(enabled: Boolean) {
+        dataStore.edit { it[Keys.VIBRATE_ON_INCOMING] = enabled }
+    }
+}
