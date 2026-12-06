@@ -80,6 +80,7 @@ sealed interface UiState<out T> {
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val aiNoiseCancellation: Boolean = true,
+    val autoGainControl: Boolean = true,
     val spatialAudio: Boolean = true,
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,
@@ -95,6 +96,8 @@ data class UserProfile(
     val email: String? = null,
     val dialCode: String = "",
     val photoUrl: String? = null,
+    val phoneNumber: String? = null,
+    val phoneHash: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )
@@ -121,6 +124,50 @@ data class DialCodeMapping(
     val dialCode: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PhoneHashMapping(
+    @DocumentId val id: String = "",
+    val ownerUid: String = "",
+    val displayName: String = "",
+    val dialCode: String = "",
+    val phoneHash: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+data class PhonebookContact(
+    val contactId: String,
+    val displayName: String,
+    val displayPhone: String,
+    val normalizedE164: String,
+    val phoneHash: String,
+    val hasWhatsApp: Boolean
+)
+
+data class SyncedContactItem(
+    val phonebook: PhonebookContact,
+    val matchedUser: PhoneHashMapping? = null
+) {
+    val isOnQuadCall: Boolean get() = matchedUser != null
+}
+
+enum class ContactsFilter {
+    ALL,
+    ON_QUADCALL,
+    WHATSAPP,
+    INVITE
+}
+
+data class PendingWhatsAppInvite(
+    val contact: PhonebookContact,
+    val roomCode: String,
+    val roomName: String,
+    val callMode: CallMode = CallMode.VIDEO,
+    val isRoomReady: Boolean = false,
+    val isBusy: Boolean = false
 )
 
 @Keep

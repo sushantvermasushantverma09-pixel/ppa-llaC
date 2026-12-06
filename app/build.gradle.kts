@@ -64,7 +64,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+        it.systemProperty("robolectric.dependency.repo.id", "gcs-maven-central")
+      }
+    }
+  }
   androidResources { noCompress += listOf("tflite", "lite") }
   dependenciesInfo {
     includeInApk = false
@@ -121,6 +132,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.stream.webrtc.android)
+  implementation(libs.livekit.android)
   implementation(libs.zxing.core)
   implementation(libs.mlkit.barcode.scanning)
   // implementation(libs.logging.interceptor)

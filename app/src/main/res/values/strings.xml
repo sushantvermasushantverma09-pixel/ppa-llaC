@@ -5,6 +5,7 @@
     <string name="auth_subtitle">Encrypted voice &amp; video calls for up to 4 people with AI noise cancellation</string>
     <string name="sign_in_google">Sign in with Google</string>
     <string name="nav_rooms">Rooms</string>
+    <string name="nav_contacts">Contacts</string>
     <string name="nav_keypad">Keypad</string>
     <string name="nav_qr">QR Invite</string>
     <string name="nav_settings">Settings</string>
@@ -18,4 +19,9 @@
     <string name="notif_channel_incoming_desc">High-priority ring alerts with Answer and Decline actions</string>
     <string name="notif_channel_ongoing_name">Active Group Calls</string>
     <string name="notif_channel_ongoing_desc">Ongoing encrypted WebRTC call status</string>
+    <string name="rnnoise_chip_active_fmt">RNNoise %1$d dB</string>
+    <string name="rnnoise_chip_active_default">RNNoise On</string>
+    <string name="rnnoise_chip_off">RNNoise Off</string>
+    <string name="settings_rnnoise_title">RNNoise Neural Noise Suppression</string>
+    <string name="settings_rnnoise_subtitle">Suppresses background traffic, fan &amp; keyboard noise in real time via 48 kHz GRU DSP</string>
 </resources>

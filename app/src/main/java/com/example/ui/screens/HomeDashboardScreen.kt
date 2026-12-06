@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -81,7 +82,11 @@ fun HomeDashboardScreen(
     contactsState: UiState<List<ContactEntry>>,
     activeRoomsState: UiState<List<CallRoom>>,
     preferences: AppPreferences,
+    hasContactsPermission: Boolean,
+    onQuadCallSyncedCount: Int,
+    invitableContactsCount: Int,
     onToggleTheme: () -> Unit,
+    onOpenContactsSync: () -> Unit,
     onCreateRoom: (roomName: String, CallMode) -> Unit,
     onJoinRoom: (roomCode: String) -> Unit,
     onDialFriendCode: (dialCode: String, CallMode) -> Unit,
@@ -401,6 +406,68 @@ fun HomeDashboardScreen(
                 } else {
                     items(rooms, key = { it.roomCode }) { room ->
                         RoomSummaryCard(room = room, onRejoin = { onJoinRoom(room.roomCode) })
+                    }
+                }
+            }
+        }
+
+        // Phonebook Sync & WhatsApp Invites Quick Access
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenContactsSync)
+                    .testTag("home_contacts_sync_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Contacts,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Phonebook & WhatsApp Sync",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (hasContactsPermission) {
+                                    "$onQuadCallSyncedCount on QuadCall • $invitableContactsCount invite via WhatsApp"
+                                } else {
+                                    "Sync phone contacts to call friends or invite via WhatsApp"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenContactsSync,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(if (hasContactsPermission) "Open" else "Sync")
                     }
                 }
             }

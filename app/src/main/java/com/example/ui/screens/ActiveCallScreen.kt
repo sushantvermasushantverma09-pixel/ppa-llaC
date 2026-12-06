@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SpatialAudio
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.AssistChip
@@ -86,13 +87,17 @@ import com.example.data.model.AppPreferences
 import com.example.data.model.CallMode
 import com.example.data.model.ContactEntry
 import com.example.data.model.RoomParticipant
+import com.example.data.model.SyncedContactItem
 import com.example.data.model.UiState
+import com.example.rtc.LiveKitCallingState
 import com.example.rtc.RtcEngineState
 import com.example.ui.components.QrInviteCard
 import com.example.ui.components.SpatialAudioStage
 import com.example.ui.theme.CallDeclineRed
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.viewmodel.ActiveCallUiState
+import io.livekit.android.renderer.SurfaceViewRenderer as LiveKitSurfaceViewRenderer
+import io.livekit.android.room.track.VideoTrack as LiveKitVideoTrack
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -105,9 +110,12 @@ fun ActiveCallScreen(
     currentUserId: String,
     callState: ActiveCallUiState,
     rtcState: RtcEngineState,
+    liveKitState: LiveKitCallingState,
     eglBase: EglBase,
+    onInitLiveKitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
     preferences: AppPreferences,
     contactsState: UiState<List<ContactEntry>>,
+    syncedContactsState: UiState<List<SyncedContactItem>>,
     onAttachRoom: (hasMic: Boolean, hasCam: Boolean) -> Unit,
     onToggleMute: () -> Unit,
     onToggleVideo: (hasCam: Boolean) -> Unit,
@@ -115,6 +123,7 @@ fun ActiveCallScreen(
     onToggleSpeaker: () -> Unit,
     onToggleLowData: () -> Unit,
     onToggleAiNoise: () -> Unit,
+    onToggleAutoGainControl: () -> Unit,
     onToggleSpatialAudio: () -> Unit,
     onRingContact: (ContactEntry) -> Unit,
     onLeaveCall: () -> Unit,
@@ -170,7 +179,19 @@ fun ActiveCallScreen(
 
     val room = callState.room
     val participants = callState.participants.take(4)
-    val contacts = (contactsState as? UiState.Success)?.data.orEmpty()
+    val savedContacts = (contactsState as? UiState.Success)?.data.orEmpty()
+    val syncedOnQuadCall = (syncedContactsState as? UiState.Success)?.data.orEmpty()
+        .mapNotNull { item ->
+            val matched = item.matchedUser ?: return@mapNotNull null
+            ContactEntry(
+                id = matched.ownerUid,
+                ownerId = currentUserId,
+                contactUid = matched.ownerUid,
+                displayName = item.phonebook.displayName,
+                dialCode = matched.dialCode
+            )
+        }
+    val contacts = (savedContacts + syncedOnQuadCall).distinctBy { it.contactUid }
 
     Column(
         modifier = modifier
@@ -215,8 +236,13 @@ fun ActiveCallScreen(
                         tint = Color(0xFF00E5C3),
                         modifier = Modifier.size(14.dp)
                     )
+                    val transportTag = when {
+                        liveKitState.isConnected -> "LIVEKIT TLS"
+                        liveKitState.isConnecting -> "LIVEKIT CONNECTING"
+                        else -> "E2EE ${room?.e2eeFingerprint ?: "VERIFIED"}"
+                    }
                     Text(
-                        text = "E2EE ${room?.e2eeFingerprint ?: "VERIFIED"} • #${roomCode}",
+                        text = "$transportTag • #${roomCode}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         color = Color(0xFF94A3B8)
@@ -237,6 +263,22 @@ fun ActiveCallScreen(
             }
         }
 
+        val effectiveNetworkQuality = if (liveKitState.isActive) {
+            liveKitState.currentNetworkQuality
+        } else {
+            rtcState.currentNetworkQuality
+        }
+        val effectiveSpeakerphoneOn = if (liveKitState.isActive) {
+            liveKitState.speakerphoneOn
+        } else {
+            rtcState.speakerphoneOn
+        }
+        val effectiveConnectedPeers = if (liveKitState.isActive) {
+            liveKitState.connectedPeerUids
+        } else {
+            rtcState.connectedPeerUids
+        }
+
         // Telemetry & Privacy Lock Strip (Screen Sharing Disabled!)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -246,7 +288,7 @@ fun ActiveCallScreen(
                 onClick = onToggleLowData,
                 label = {
                     Text(
-                        if (preferences.lowDataMode) "Low-Data • 240p" else rtcState.currentNetworkQuality.label,
+                        if (preferences.lowDataMode) "Low-Data • 240p" else effectiveNetworkQuality.label,
                         color = Color.White
                     )
                 },
@@ -262,10 +304,15 @@ fun ActiveCallScreen(
             AssistChip(
                 onClick = onToggleAiNoise,
                 label = {
-                    Text(
-                        if (preferences.aiNoiseCancellation) "AI Noise Cancel -85%" else "Noise Cancel Off",
-                        color = Color.White
-                    )
+                    val noiseLabel = when {
+                        !preferences.aiNoiseCancellation -> stringResource(R.string.rnnoise_chip_off)
+                        callState.noiseSuppressionDb < 0 -> stringResource(
+                            R.string.rnnoise_chip_active_fmt,
+                            callState.noiseSuppressionDb
+                        )
+                        else -> stringResource(R.string.rnnoise_chip_active_default)
+                    }
+                    Text(noiseLabel, color = Color.White)
                 },
                 leadingIcon = {
                     Icon(
@@ -274,7 +321,30 @@ fun ActiveCallScreen(
                         tint = if (preferences.aiNoiseCancellation) Color(0xFF00E5C3) else Color(0xFF94A3B8),
                         modifier = Modifier.size(16.dp)
                     )
-                }
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("call_ai_noise_chip")
+            )
+            AssistChip(
+                onClick = onToggleAutoGainControl,
+                label = {
+                    Text(
+                        if (preferences.autoGainControl) "Auto Gain On" else "Auto Gain Off",
+                        color = Color.White
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = if (preferences.autoGainControl) Color(0xFF00E5C3) else Color(0xFF94A3B8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("call_agc_chip")
             )
             AssistChip(
                 onClick = { showSpatialPanel = !showSpatialPanel },
@@ -339,7 +409,8 @@ fun ActiveCallScreen(
                         uid = currentUserId,
                         name = (localDoc?.displayName ?: "You") + " (You)",
                         isMuted = callState.localMuted,
-                        videoTrack = if (callState.localVideoEnabled) rtcState.localVideoTrack else null,
+                        videoTrack = if (!liveKitState.isActive && callState.localVideoEnabled) rtcState.localVideoTrack else null,
+                        liveKitVideoTrack = if (liveKitState.isActive && callState.localVideoEnabled) liveKitState.localVideoTrack else null,
                         seatLabel = "SEAT 1 • -45° L",
                         isConnected = true
                     )
@@ -353,9 +424,10 @@ fun ActiveCallScreen(
                             uid = p.uid,
                             name = p.displayName,
                             isMuted = p.audioMuted,
-                            videoTrack = if (p.videoEnabled) rtcState.remoteVideoTracks[p.uid] else null,
+                            videoTrack = if (!liveKitState.isActive && p.videoEnabled) rtcState.remoteVideoTracks[p.uid] else null,
+                            liveKitVideoTrack = if (liveKitState.isActive && p.videoEnabled) liveKitState.remoteVideoTracks[p.uid] else null,
                             seatLabel = seatLabels.getOrElse(idx) { "SEAT" },
-                            isConnected = p.uid in rtcState.connectedPeerUids
+                            isConnected = p.uid in effectiveConnectedPeers
                         )
                     )
                 }
@@ -374,6 +446,7 @@ fun ActiveCallScreen(
                     ParticipantSlotCard(
                         model = slots.getOrNull(0),
                         eglBase = eglBase,
+                        onInitLiveKitRenderer = onInitLiveKitRenderer,
                         isLocal = true,
                         onEmptyInvite = { showQrSheet = true },
                         modifier = Modifier
@@ -383,6 +456,7 @@ fun ActiveCallScreen(
                     ParticipantSlotCard(
                         model = slots.getOrNull(1),
                         eglBase = eglBase,
+                        onInitLiveKitRenderer = onInitLiveKitRenderer,
                         isLocal = false,
                         onEmptyInvite = { showQrSheet = true },
                         modifier = Modifier
@@ -399,6 +473,7 @@ fun ActiveCallScreen(
                     ParticipantSlotCard(
                         model = slots.getOrNull(2),
                         eglBase = eglBase,
+                        onInitLiveKitRenderer = onInitLiveKitRenderer,
                         isLocal = false,
                         onEmptyInvite = { showQrSheet = true },
                         modifier = Modifier
@@ -408,6 +483,7 @@ fun ActiveCallScreen(
                     ParticipantSlotCard(
                         model = slots.getOrNull(3),
                         eglBase = eglBase,
+                        onInitLiveKitRenderer = onInitLiveKitRenderer,
                         isLocal = false,
                         onEmptyInvite = { showQrSheet = true },
                         modifier = Modifier
@@ -479,7 +555,7 @@ fun ActiveCallScreen(
                 FilledTonalIconButton(
                     onClick = onToggleSpeaker,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (rtcState.speakerphoneOn) Color(0xFF0D9488) else Color(0xFF1E293B),
+                        containerColor = if (effectiveSpeakerphoneOn) Color(0xFF0D9488) else Color(0xFF1E293B),
                         contentColor = Color.White
                     ),
                     modifier = Modifier
@@ -487,7 +563,7 @@ fun ActiveCallScreen(
                         .testTag("call_speaker_button")
                 ) {
                     Icon(
-                        imageVector = if (rtcState.speakerphoneOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
+                        imageVector = if (effectiveSpeakerphoneOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
                         contentDescription = "Toggle speakerphone"
                     )
                 }
@@ -616,6 +692,7 @@ private data class ParticipantTileModel(
     val name: String,
     val isMuted: Boolean,
     val videoTrack: VideoTrack?,
+    val liveKitVideoTrack: LiveKitVideoTrack? = null,
     val seatLabel: String,
     val isConnected: Boolean
 )
@@ -624,6 +701,7 @@ private data class ParticipantTileModel(
 private fun ParticipantSlotCard(
     model: ParticipantTileModel?,
     eglBase: EglBase,
+    onInitLiveKitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
     isLocal: Boolean,
     onEmptyInvite: () -> Unit,
     modifier: Modifier = Modifier
@@ -672,7 +750,14 @@ private fun ParticipantSlotCard(
                 shape = RoundedCornerShape(20.dp)
             )
     ) {
-        if (model.videoTrack != null) {
+        if (model.liveKitVideoTrack != null) {
+            LiveKitVideoView(
+                videoTrack = model.liveKitVideoTrack,
+                onInitRenderer = onInitLiveKitRenderer,
+                mirror = isLocal,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (model.videoTrack != null) {
             WebRtcVideoView(
                 videoTrack = model.videoTrack,
                 eglBase = eglBase,
@@ -780,6 +865,45 @@ private fun WebRtcVideoView(
         runCatching { videoTrack.addSink(renderer) }
         onDispose {
             runCatching { videoTrack.removeSink(renderer) }
+        }
+    }
+
+    AndroidView(
+        factory = { renderer },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveKitVideoView(
+    videoTrack: LiveKitVideoTrack,
+    onInitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
+    mirror: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val renderer = remember {
+        LiveKitSurfaceViewRenderer(context).apply {
+            onInitRenderer(this)
+            setScalingType(livekit.org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            setEnableHardwareScaler(true)
+        }
+    }
+
+    LaunchedEffect(renderer, mirror) {
+        renderer.setMirror(mirror)
+    }
+
+    DisposableEffect(renderer) {
+        onDispose {
+            runCatching { renderer.release() }
+        }
+    }
+
+    DisposableEffect(renderer, videoTrack) {
+        runCatching { videoTrack.addRenderer(renderer) }
+        onDispose {
+            runCatching { videoTrack.removeRenderer(renderer) }
         }
     }
 

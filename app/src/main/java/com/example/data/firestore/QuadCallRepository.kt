@@ -9,11 +9,13 @@ import com.example.data.model.ContactEntry
 import com.example.data.model.DialCodeMapping
 import com.example.data.model.InviteStatus
 import com.example.data.model.NetworkQuality
+import com.example.data.model.PhoneHashMapping
 import com.example.data.model.RoomParticipant
 import com.example.data.model.RoomStatus
 import com.example.data.model.SignalType
 import com.example.data.model.UserProfile
 import com.example.data.model.WebRtcSignal
+import com.example.util.PhoneNumberHelper
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -24,6 +26,9 @@ import java.security.MessageDigest
 import kotlin.math.absoluteValue
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -94,6 +99,9 @@ class QuadCallRepository(
                 )
                 if (existing != null) {
                     ensureDialCodeRegistered(uid, existing.displayName, existing.dialCode)
+                    existing.phoneHash?.takeIf { it.length == 64 }?.let { hash ->
+                        ensurePhoneHashRegistered(uid, existing.displayName, existing.dialCode, hash)
+                    }
                     return Result.success(existing)
                 }
             }
@@ -101,17 +109,25 @@ class QuadCallRepository(
                 ?: currentUser.email?.substringBefore("@")
                 ?: "QuadCall User").take(60)
             val dialCode = generateDeterministicSixDigitCode(uid)
+            val authPhone = currentUser.phoneNumber?.let { PhoneNumberHelper.normalizeToE164(it) }
+                ?.takeIf { it.length in 7..20 }
+            val authPhoneHash = authPhone?.let { PhoneNumberHelper.hashPhoneE164(it) }
             val payload = mapOf(
                 "userId" to uid,
                 "displayName" to displayName,
                 "email" to currentUser.email?.take(160),
                 "dialCode" to dialCode,
                 "photoUrl" to currentUser.photoUrl?.toString()?.take(500),
+                "phoneNumber" to authPhone,
+                "phoneHash" to authPhoneHash,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             docRef.set(payload).await()
             ensureDialCodeRegistered(uid, displayName, dialCode)
+            if (authPhoneHash != null) {
+                ensurePhoneHashRegistered(uid, displayName, dialCode, authPhoneHash)
+            }
             Result.success(
                 UserProfile(
                     id = uid,
@@ -119,13 +135,66 @@ class QuadCallRepository(
                     displayName = displayName,
                     email = currentUser.email,
                     dialCode = dialCode,
-                    photoUrl = currentUser.photoUrl?.toString()
+                    photoUrl = currentUser.photoUrl?.toString(),
+                    phoneNumber = authPhone,
+                    phoneHash = authPhoneHash
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, userPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun linkPhoneNumber(rawPhone: String, countryIso: String): Result<UserProfile> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val normalized = PhoneNumberHelper.normalizeToE164(rawPhone, countryIso)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid mobile number (e.g. +91 98765 43210)"))
+        if (normalized.length !in 7..20) {
+            return Result.failure(IllegalArgumentException("Phone number must be 7 to 20 characters"))
+        }
+        val newHash = PhoneNumberHelper.hashPhoneE164(normalized)
+        val userPath = "users/$uid"
+        return try {
+            val userRef = db.collection("users").document(uid)
+            val snap = userRef.get().await()
+            val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: ensureUserProfile().getOrThrow()
+
+            val oldHash = existing.phoneHash
+            if (!oldHash.isNullOrBlank() && oldHash != newHash && oldHash.length == 64) {
+                runCatching {
+                    db.collection("phone_hashes").document(oldHash).delete().await()
+                }
+            }
+
+            userRef.update(
+                mapOf(
+                    "phoneNumber" to normalized,
+                    "phoneHash" to newHash,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            ensurePhoneHashRegistered(
+                uid = uid,
+                displayName = existing.displayName,
+                dialCode = existing.dialCode,
+                phoneHash = newHash,
+                updateIfExists = true
+            )
+
+            Result.success(existing.copy(phoneNumber = normalized, phoneHash = newHash))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, userPath)
             Result.failure(e)
         }
     }
@@ -147,6 +216,83 @@ class QuadCallRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+        }
+    }
+
+    private suspend fun ensurePhoneHashRegistered(
+        uid: String,
+        displayName: String,
+        dialCode: String,
+        phoneHash: String,
+        updateIfExists: Boolean = false
+    ) {
+        if (!phoneHash.matches(Regex("^[a-f0-9]{64}$"))) return
+        val ref = db.collection("phone_hashes").document(phoneHash)
+        val snap = ref.get().await()
+        if (!snap.exists()) {
+            ref.set(
+                mapOf(
+                    "ownerUid" to uid,
+                    "displayName" to displayName.take(60),
+                    "dialCode" to dialCode,
+                    "phoneHash" to phoneHash,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else if (updateIfExists && snap.getString("ownerUid") == uid) {
+            ref.update(
+                mapOf(
+                    "displayName" to displayName.take(60),
+                    "dialCode" to dialCode,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    suspend fun matchPhoneHashes(hashes: List<String>): Result<Map<String, PhoneHashMapping>> {
+        val path = "phone_hashes"
+        return try {
+            requireUserId()
+            val validHashes = hashes
+                .asSequence()
+                .map { it.trim().lowercase() }
+                .filter { it.matches(Regex("^[a-f0-9]{64}$")) }
+                .distinct()
+                .take(400)
+                .toList()
+            if (validHashes.isEmpty()) return Result.success(emptyMap())
+
+            val matched = LinkedHashMap<String, PhoneHashMapping>()
+            coroutineScope {
+                validHashes.chunked(25).forEach { chunk ->
+                    val snaps = chunk.map { hash ->
+                        async {
+                            runCatching {
+                                db.collection("phone_hashes").document(hash).get().await()
+                            }.getOrNull()
+                        }
+                    }.awaitAll()
+                    snaps.forEach { snap ->
+                        if (snap != null && snap.exists()) {
+                            val mapping = snap.toObject(
+                                PhoneHashMapping::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                            if (mapping != null && mapping.phoneHash.isNotBlank()) {
+                                matched[mapping.phoneHash] = mapping
+                            }
+                        }
+                    }
+                }
+            }
+            Result.success(matched)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
         }
     }
 
@@ -325,7 +471,8 @@ class QuadCallRepository(
         lowDataMode: Boolean,
         noiseCancellationEnabled: Boolean,
         spatialAudioEnabled: Boolean,
-        displayName: String
+        displayName: String,
+        preferredRoomCode: String? = null
     ): Result<CallRoom> {
         val uid = try {
             requireUserId()
@@ -333,11 +480,27 @@ class QuadCallRepository(
             return Result.failure(e)
         }
         val cleanName = roomName.trim().ifBlank { "QuadCall Room" }.take(50)
-        val roomCode = Random.nextInt(100000, 999999).toString()
-        val fingerprint = generateE2eeFingerprint(roomCode, uid)
+        var roomCode = preferredRoomCode?.filter { it.isDigit() }?.takeIf { it.length == 6 }
+            ?: Random.nextInt(100000, 999999).toString()
         val path = "call_rooms/$roomCode"
         return try {
-            val roomRef = db.collection("call_rooms").document(roomCode)
+            var roomRef = db.collection("call_rooms").document(roomCode)
+            val existingSnap = roomRef.get().await()
+            if (existingSnap.exists()) {
+                val existingRoom = existingSnap.toObject(
+                    CallRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                if (existingRoom != null &&
+                    existingRoom.parsedStatus == RoomStatus.ACTIVE &&
+                    existingRoom.hostUid == uid
+                ) {
+                    return Result.success(existingRoom)
+                }
+                roomCode = Random.nextInt(100000, 999999).toString()
+                roomRef = db.collection("call_rooms").document(roomCode)
+            }
+            val fingerprint = generateE2eeFingerprint(roomCode, uid)
             val payload = mapOf(
                 "hostUid" to uid,
                 "roomName" to cleanName,

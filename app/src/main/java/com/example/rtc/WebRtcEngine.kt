@@ -45,6 +45,7 @@ data class RtcEngineState(
     val speakerphoneOn: Boolean = true,
     val isFrontCamera: Boolean = true,
     val aiNoiseCancellationActive: Boolean = true,
+    val autoGainControlActive: Boolean = true,
     val spatialAudioActive: Boolean = true
 )
 
@@ -87,13 +88,14 @@ class WebRtcEngine(
         hasMicPermission: Boolean,
         hasCameraPermission: Boolean,
         aiNoiseCancellation: Boolean,
+        autoGainControl: Boolean = true,
         spatialAudio: Boolean,
         lowData: Boolean
     ) {
         val existingFactory = peerConnectionFactory
         if (existingFactory != null) {
             if (hasMicPermission && localAudioTrack == null) {
-                setupLocalAudio(existingFactory, aiNoiseCancellation)
+                setupLocalAudio(existingFactory, aiNoiseCancellation, autoGainControl)
                 localAudioTrack?.let { track ->
                     peerConnections.values.forEach { pc ->
                         runCatching { pc.addTrack(track, listOf("quadcall_media")) }
@@ -141,7 +143,7 @@ class WebRtcEngine(
         peerConnectionFactory = factory
 
         if (hasMicPermission) {
-            setupLocalAudio(factory, aiNoiseCancellation)
+            setupLocalAudio(factory, aiNoiseCancellation, autoGainControl)
         }
 
         if (hasCameraPermission) {
@@ -157,15 +159,25 @@ class WebRtcEngine(
                 estimatedBitrateKbps = initialQuality.targetBitrateBps / 1000,
                 speakerphoneOn = true,
                 aiNoiseCancellationActive = aiNoiseCancellation,
+                autoGainControlActive = autoGainControl,
                 spatialAudioActive = spatialAudio
             )
         }
     }
 
-    private fun setupLocalAudio(factory: PeerConnectionFactory, aiNoiseCancellation: Boolean) {
+    private fun setupLocalAudio(
+        factory: PeerConnectionFactory,
+        aiNoiseCancellation: Boolean,
+        autoGainControl: Boolean
+    ) {
         val audioConstraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            mandatory.add(
+                MediaConstraints.KeyValuePair(
+                    "googAutoGainControl",
+                    if (autoGainControl) "true" else "false"
+                )
+            )
             mandatory.add(
                 MediaConstraints.KeyValuePair(
                     "googNoiseSuppression",
@@ -456,8 +468,33 @@ class WebRtcEngine(
         }
     }
 
+    @Synchronized
     fun updateNoiseCancellation(enabled: Boolean) {
         _state.update { it.copy(aiNoiseCancellationActive = enabled) }
+        recreateLocalAudioTrack(enabled, _state.value.autoGainControlActive)
+    }
+
+    @Synchronized
+    fun updateAutoGainControl(enabled: Boolean) {
+        _state.update { it.copy(autoGainControlActive = enabled) }
+        recreateLocalAudioTrack(_state.value.aiNoiseCancellationActive, enabled)
+    }
+
+    private fun recreateLocalAudioTrack(aiNoiseCancellation: Boolean, autoGainControl: Boolean) {
+        val factory = peerConnectionFactory ?: return
+        if (localAudioTrack == null) return
+        val oldTrack = localAudioTrack
+        val oldSource = localAudioSource
+        setupLocalAudio(factory, aiNoiseCancellation, autoGainControl)
+        val newTrack = localAudioTrack ?: return
+        peerConnections.values.forEach { pc ->
+            val audioSender = pc.senders.firstOrNull { it.track()?.kind() == "audio" }
+            if (audioSender != null) {
+                runCatching { audioSender.setTrack(newTrack, false) }
+            }
+        }
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
     }
 
     private fun applySpatialGain(peerUid: String, track: AudioTrack, slot: Int) {

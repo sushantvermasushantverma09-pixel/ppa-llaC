@@ -27,6 +27,10 @@ service cloud.firestore {
       return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
     }
 
+    function isValidPhoneHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -38,6 +42,8 @@ service cloud.firestore {
              isValidDialCode(data.dialCode) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() >= 7 && data.phoneNumber.size() <= 20)) &&
+             (!('phoneHash' in data) || isValidPhoneHash(data.phoneHash)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -56,6 +62,15 @@ service cloud.firestore {
       return data.ownerUid is string && data.ownerUid == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              isValidDialCode(data.dialCode) && data.dialCode == dialCode &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPhoneHashMapping(data, phoneHash) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidDialCode(data.dialCode) &&
+             isValidPhoneHash(data.phoneHash) && data.phoneHash == phoneHash &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -123,7 +138,7 @@ service cloud.firestore {
                        isValidId(userId) &&
                        request.auth.uid == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'dialCode', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dialCode', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -132,7 +147,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidUserProfile(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dialCode', 'photoUrl', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -181,6 +196,29 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidDialCode(dialCode) && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3b. SHA-256 Phone Hash Lookup (get by exact 64-char hash only; no list scraping or PII exposure)
+    match /phone_hashes/{phoneHash} {
+      allow get: if isSignedIn() && isValidPhoneHash(phoneHash);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidPhoneHash(phoneHash) &&
+                       incoming().keys().hasAll(['ownerUid', 'displayName', 'dialCode', 'phoneHash', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'displayName', 'dialCode', 'phoneHash', 'createdAt', 'updatedAt']) &&
+                       isValidPhoneHashMapping(incoming(), phoneHash);
+
+      allow update: if isSignedIn() &&
+                       isValidPhoneHash(phoneHash) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().phoneHash == existing().phoneHash &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidPhoneHashMapping(incoming(), phoneHash) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'dialCode', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidPhoneHash(phoneHash) && existing().ownerUid == request.auth.uid;
     }
 
     // 4. Encrypted 4-Participant Group Call Rooms

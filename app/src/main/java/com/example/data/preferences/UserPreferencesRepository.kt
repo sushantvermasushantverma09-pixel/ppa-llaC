@@ -22,6 +22,7 @@ class UserPreferencesRepository(context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AI_NOISE_CANCELLATION = booleanPreferencesKey("ai_noise_cancellation")
+        val AUTO_GAIN_CONTROL = booleanPreferencesKey("auto_gain_control")
         val SPATIAL_AUDIO = booleanPreferencesKey("spatial_audio")
         val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
         val HIGH_VOLUME_RINGTONE = booleanPreferencesKey("high_volume_ringtone_override")
@@ -32,6 +33,7 @@ class UserPreferencesRepository(context: Context) {
         AppPreferences(
             themeMode = ThemeMode.fromString(prefs[Keys.THEME_MODE]),
             aiNoiseCancellation = prefs[Keys.AI_NOISE_CANCELLATION] ?: true,
+            autoGainControl = prefs[Keys.AUTO_GAIN_CONTROL] ?: true,
             spatialAudio = prefs[Keys.SPATIAL_AUDIO] ?: true,
             lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false,
             highVolumeRingtoneOverride = prefs[Keys.HIGH_VOLUME_RINGTONE] ?: true,
@@ -45,6 +47,10 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setAiNoiseCancellation(enabled: Boolean) {
         dataStore.edit { it[Keys.AI_NOISE_CANCELLATION] = enabled }
+    }
+
+    suspend fun setAutoGainControl(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_GAIN_CONTROL] = enabled }
     }
 
     suspend fun setSpatialAudio(enabled: Boolean) {

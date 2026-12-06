@@ -294,3 +294,57 @@ test("Call invites allow caller to ring callee and callee to accept/decline only
     })
   );
 });
+
+test("Phone hash lookup supports exact get only, blocks list scraping, and isolates private phoneNumber", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const validHash = "a".repeat(64);
+
+  // User saves private phoneNumber & phoneHash on own profile
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      dialCode: "112233",
+      phoneNumber: "+919876543210",
+      phoneHash: validHash,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+
+  // Register SHA-256 phone hash lookup without exposing raw phoneNumber
+  await assertSucceeds(
+    aliceDb.collection("phone_hashes").doc(validHash).set({
+      ownerUid: ALICE_UID,
+      displayName: "Alice",
+      dialCode: "112233",
+      phoneHash: validHash,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Exact get by Bob succeeds; list scraping fails; spoofed update fails; invalid hash fails
+  await assertSucceeds(bobDb.collection("phone_hashes").doc(validHash).get());
+  await assertFails(bobDb.collection("phone_hashes").get());
+  await assertFails(
+    bobDb.collection("phone_hashes").doc(validHash).update({
+      displayName: "Spoof",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("phone_hashes").doc("invalid_short_hash").set({
+      ownerUid: BOB_UID,
+      displayName: "Bob",
+      dialCode: "445566",
+      phoneHash: "invalid_short_hash",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+

@@ -1,17 +1,32 @@
 package com.example
 
 import com.example.data.firestore.QuadCallRepository
+import com.example.data.model.AppPreferences
 import com.example.data.model.CallMode
 import com.example.data.model.InviteStatus
 import com.example.data.model.NetworkQuality
 import com.example.data.model.RoomStatus
 import com.example.data.model.SignalType
 import com.example.data.model.ThemeMode
+import com.example.rtc.LiveKitAccessTokenGenerator
+import com.example.rtc.LiveKitConfig
+import com.example.rtc.LiveKitConfigStatus
+import com.example.rtc.RnnoiseAudioProcessor
+import com.example.util.PhoneNumberHelper
 import com.example.util.QrCodeHelper
+import com.example.util.WhatsAppInviteHelper
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class QuadCallLogicTest {
 
@@ -34,9 +49,108 @@ class QuadCallLogicTest {
     }
 
     @Test
-    fun `qr invite uri includes room code and call mode`() {
+    fun `qr invite uri and web link include room code and call mode`() {
         val uri = QrCodeHelper.buildInviteUri("482910", CallMode.VOICE)
+        val web = QrCodeHelper.buildWebInviteLink("482910", CallMode.VIDEO)
         assertEquals("quadcall://room/482910?mode=VOICE", uri)
+        assertEquals("https://quadcall.app/room/482910?mode=VIDEO", web)
+    }
+
+    @Test
+    fun `phone number helper normalizes e164 and produces stable sha256 hash`() {
+        val e164FromLocal = PhoneNumberHelper.normalizeToE164("098765 43210", "IN")
+        val e164FromIntl = PhoneNumberHelper.normalizeToE164("+91 98765-43210", "US")
+        val e164From00 = PhoneNumberHelper.normalizeToE164("00919876543210", "IN")
+
+        assertEquals("+919876543210", e164FromLocal)
+        assertEquals("+919876543210", e164FromIntl)
+        assertEquals("+919876543210", e164From00)
+        assertEquals("919876543210", PhoneNumberHelper.toWhatsAppDigits("09876543210", "IN"))
+        assertNull(PhoneNumberHelper.normalizeToE164("123", "IN"))
+
+        val hashA = PhoneNumberHelper.hashPhoneE164("+919876543210")
+        val hashB = PhoneNumberHelper.hashPhoneE164("+919876543210")
+        assertEquals(64, hashA.length)
+        assertTrue(hashA.matches(Regex("^[a-f0-9]{64}$")))
+        assertEquals(hashA, hashB)
+    }
+
+    @Test
+    fun `whatsapp invite message contains room code web link and dial code`() {
+        val msg = WhatsAppInviteHelper.buildInviteMessage(
+            inviterName = "Aarav",
+            inviterDialCode = "482910",
+            roomCode = "771234",
+            callMode = CallMode.VIDEO
+        )
+        assertTrue(msg.contains("771234"))
+        assertTrue(msg.contains("https://quadcall.app/room/771234?mode=VIDEO"))
+        assertTrue(msg.contains("quadcall://room/771234?mode=VIDEO"))
+        assertTrue(msg.contains("482910"))
+    }
+
+    @Test
+    fun `livekit config rejects placeholders and non-wss urls while redacting secrets`() {
+        val placeholderStatus = LiveKitConfig.validate(
+            "wss://your-project.livekit.cloud",
+            "MY_LIVEKIT_API_KEY",
+            "MY_LIVEKIT_API_SECRET"
+        )
+        assertTrue(placeholderStatus is LiveKitConfigStatus.MissingOrPlaceholder)
+
+        val nonTlsStatus = LiveKitConfig.validate(
+            "ws://example.livekit.cloud",
+            "API12345678",
+            "SecretValue123456"
+        )
+        assertTrue(nonTlsStatus is LiveKitConfigStatus.InvalidUrl)
+
+        val readyStatus = LiveKitConfig.validate(
+            "wss://sample-room.livekit.cloud",
+            "APIKey123456",
+            "SuperSecretValue98765"
+        )
+        assertTrue(readyStatus is LiveKitConfigStatus.Ready)
+        val config = (readyStatus as LiveKitConfigStatus.Ready).config
+        assertEquals("sample-room.livekit.cloud", config.hostLabel)
+        assertFalse(config.toString().contains("SuperSecretValue98765"))
+    }
+
+    @Test
+    fun `livekit token generator produces valid hs256 jwt without screen share grant`() {
+        val status = LiveKitConfig.validate(
+            "wss://sample-room.livekit.cloud",
+            "APIKey123456",
+            "SuperSecretValue98765"
+        ) as LiveKitConfigStatus.Ready
+
+        val jwt = LiveKitAccessTokenGenerator.createRoomToken(
+            config = status.config,
+            roomCode = "482910",
+            participantUid = "user_abc",
+            participantName = "Riya",
+            ttlSeconds = 3600L,
+            nowEpochSeconds = 1700000000L
+        )
+        val parts = jwt.split('.')
+        assertEquals(3, parts.size)
+        assertTrue(parts.all { it.isNotBlank() && !it.contains('=') && !it.contains('+') && !it.contains('/') })
+
+        val payloadBytes = base64UrlDecode(parts[1])
+        val payload = String(payloadBytes, Charsets.UTF_8)
+        assertTrue(payload.contains("\"iss\":\"APIKey123456\""))
+        assertTrue(payload.contains("\"sub\":\"user_abc\""))
+        assertTrue(payload.contains("\"room\":\"quadcall-482910\""))
+        assertTrue(payload.contains("\"roomJoin\":true"))
+        assertFalse(payload.contains("screen_share"))
+    }
+
+    @Test
+    fun `app preferences enables autoGainControl by default and supports toggling`() {
+        val defaults = AppPreferences()
+        assertTrue(defaults.autoGainControl)
+        val disabled = defaults.copy(autoGainControl = false)
+        assertFalse(disabled.autoGainControl)
     }
 
     @Test
@@ -47,5 +161,150 @@ class QuadCallLogicTest {
         assertEquals(NetworkQuality.GOOD, NetworkQuality.fromString("BAD"))
         assertEquals(SignalType.ICE, SignalType.fromString("BAD"))
         assertEquals(InviteStatus.RINGING, InviteStatus.fromString("BAD"))
+    }
+
+    @Test
+    fun `rnnoise processor bypasses audio untouched when disabled`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+        processor.setEnabled(false)
+        assertFalse(processor.isEnabled())
+
+        val inputSamples = ShortArray(480) { i ->
+            (8000.0 * sin(2.0 * PI * 440.0 * i / 48_000.0)).roundToInt().toShort()
+        }
+        val buffer = ByteBuffer.allocateDirect(inputSamples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        inputSamples.forEach { buffer.putShort(it) }
+        buffer.flip()
+
+        val beforeBytes = ByteArray(buffer.remaining())
+        buffer.duplicate().get(beforeBytes)
+
+        processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+
+        assertEquals(0, buffer.position())
+        assertEquals(beforeBytes.size, buffer.limit())
+        val afterBytes = ByteArray(buffer.remaining())
+        buffer.duplicate().get(afterBytes)
+        assertArrayEquals(beforeBytes, afterBytes)
+        assertEquals(0L, processor.telemetry.value.framesProcessed)
+        assertEquals(0, processor.telemetry.value.attenuationDb)
+        processor.release()
+    }
+
+    @Test
+    fun `rnnoise processor processes 48kHz frame and preserves buffer bounds`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+        assertTrue(processor.isEnabled())
+        assertEquals("RNNoise-v0.2", processor.getName())
+
+        val frameSamples = ShortArray(480) { i ->
+            val speech = 9000.0 * sin(2.0 * PI * 320.0 * i / 48_000.0)
+            val hum = 2500.0 * sin(2.0 * PI * 4500.0 * i / 48_000.0)
+            (speech + hum).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val buffer = ByteBuffer.allocateDirect(frameSamples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        frameSamples.forEach { buffer.putShort(it) }
+        buffer.flip()
+
+        // Run two frames so delayed spectrum overlap-add emits non-zero output
+        processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+        buffer.rewind()
+        frameSamples.forEach { buffer.putShort(it) }
+        buffer.flip()
+        processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+
+        assertEquals(0, buffer.position())
+        assertEquals(frameSamples.size * 2, buffer.limit())
+
+        var hasNonZero = false
+        val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        while (reader.remaining() >= 2) {
+            if (reader.short != 0.toShort()) {
+                hasNonZero = true
+                break
+            }
+        }
+        assertTrue(hasNonZero)
+
+        val telemetry = processor.telemetry.value
+        assertTrue(telemetry.framesProcessed >= 2L)
+        assertTrue(telemetry.vadProbability in 0f..1f)
+        assertTrue(telemetry.attenuationDb <= 0)
+        processor.release()
+    }
+
+    @Test
+    fun `rnnoise processor resamples 16kHz frames to 48kHz pipeline`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 16_000, numChannels = 1)
+
+        val buffer = ByteBuffer.allocateDirect(160 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(3) { block ->
+            buffer.clear()
+            for (i in 0 until 160) {
+                val sampleIdx = block * 160 + i
+                val sample = (6000.0 * sin(2.0 * PI * 280.0 * sampleIdx / 16_000.0)).roundToInt().toShort()
+                buffer.putShort(sample)
+            }
+            buffer.flip()
+            processor.processAudio(numBands = 1, numFrames = 160, buffer = buffer)
+            assertEquals(0, buffer.position())
+            assertEquals(160 * 2, buffer.limit())
+        }
+
+        val telemetry = processor.telemetry.value
+        assertEquals(16_000, telemetry.sampleRateHz)
+        assertTrue(telemetry.framesProcessed >= 1L)
+        processor.release()
+    }
+
+    @Test
+    fun `rnnoise resetAudioProcessing and release clear processing telemetry`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+
+        val buffer = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until 480) {
+            buffer.putShort((7000.0 * sin(2.0 * PI * 300.0 * i / 48_000.0)).roundToInt().toShort())
+        }
+        buffer.flip()
+        processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+        assertTrue(processor.telemetry.value.framesProcessed >= 1L)
+
+        processor.resetAudioProcessing(newRate = 16_000)
+        assertEquals(16_000, processor.telemetry.value.sampleRateHz)
+        assertEquals(0L, processor.telemetry.value.framesProcessed)
+        assertEquals(0f, processor.telemetry.value.vadProbability)
+
+        processor.release()
+        assertFalse(processor.telemetry.value.isNativeActive)
+        assertEquals(0L, processor.telemetry.value.framesProcessed)
+        assertEquals(0f, processor.telemetry.value.vadProbability)
+    }
+
+    private fun base64UrlDecode(input: String): ByteArray {
+        val padded = input.replace('-', '+').replace('_', '/').let { s ->
+            when (s.length % 4) {
+                2 -> "$s=="
+                3 -> "$s="
+                else -> s
+            }
+        }
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val bytes = mutableListOf<Byte>()
+        var i = 0
+        while (i + 3 < padded.length) {
+            val c0 = alphabet.indexOf(padded[i])
+            val c1 = alphabet.indexOf(padded[i + 1])
+            val c2 = if (padded[i + 2] == '=') -1 else alphabet.indexOf(padded[i + 2])
+            val c3 = if (padded[i + 3] == '=') -1 else alphabet.indexOf(padded[i + 3])
+            bytes.add(((c0 shl 2) or (c1 ushr 4)).toByte())
+            if (c2 != -1) bytes.add((((c1 and 0xF) shl 4) or (c2 ushr 2)).toByte())
+            if (c3 != -1) bytes.add((((c2 and 0x3) shl 6) or c3).toByte())
+            i += 4
+        }
+        return bytes.toByteArray()
     }
 }

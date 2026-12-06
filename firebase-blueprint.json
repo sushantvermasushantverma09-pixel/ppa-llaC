@@ -10,6 +10,8 @@
         "email": { "type": "string", "description": "Private user email" },
         "dialCode": { "type": "string", "description": "6-digit personal QuadCall dial code" },
         "photoUrl": { "type": "string", "description": "Optional profile photo URL" },
+        "phoneNumber": { "type": "string", "description": "Private E.164 phone number of owner" },
+        "phoneHash": { "type": "string", "description": "SHA-256 hex digest of normalized E.164 phone number" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
@@ -42,6 +44,20 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
       "required": ["ownerUid", "displayName", "dialCode", "createdAt", "updatedAt"]
+    },
+    "PhoneHashMapping": {
+      "title": "PhoneHashMapping",
+      "description": "Privacy-preserving SHA-256 phone lookup record mapping a hashed phone number to a QuadCall caller card",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of phone owner" },
+        "displayName": { "type": "string", "description": "Public display name for caller ID" },
+        "dialCode": { "type": "string", "description": "6-digit QuadCall dial code of owner" },
+        "phoneHash": { "type": "string", "description": "64-char SHA-256 hex hash matching doc ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["ownerUid", "displayName", "dialCode", "phoneHash", "createdAt", "updatedAt"]
     },
     "CallRoom": {
       "title": "CallRoom",
@@ -150,6 +166,10 @@
     "/dial_codes/{dialCode}": {
       "schema": { "$ref": "#/entities/DialCodeMapping" },
       "description": "6-digit dial code lookup without exposing user PII"
+    },
+    "/phone_hashes/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneHashMapping" },
+      "description": "SHA-256 phone lookup for syncing phonebook contacts on QuadCall without exposing raw phone PII"
     },
     "/call_rooms/{roomId}": {
       "schema": { "$ref": "#/entities/CallRoom" },

@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.QrCode2
@@ -76,6 +78,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
+import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.service.CallNotificationService
 import com.example.ui.auth.AuthScreen
@@ -83,6 +86,7 @@ import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOut
 import com.example.ui.components.IncomingCallBanner
 import com.example.ui.screens.ActiveCallScreen
+import com.example.ui.screens.ContactsSyncScreen
 import com.example.ui.screens.DialerKeypadScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.QrInviteScreen
@@ -101,6 +105,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data object HomeRoute
+
+@Serializable
+data object ContactsRoute
 
 @Serializable
 data object KeypadRoute
@@ -316,10 +323,17 @@ private fun AuthenticatedQuadCallApp(
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
     val contactsState by viewModel.contacts.collectAsStateWithLifecycle()
+    val hasContactsPermission by viewModel.hasContactsPermission.collectAsStateWithLifecycle()
+    val syncedContactsState by viewModel.syncedContacts.collectAsStateWithLifecycle()
+    val isSyncingPhonebook by viewModel.isSyncingPhonebook.collectAsStateWithLifecycle()
+    val contactsSearchQuery by viewModel.contactsSearchQuery.collectAsStateWithLifecycle()
+    val contactsFilter by viewModel.contactsFilter.collectAsStateWithLifecycle()
+    val pendingWhatsAppInvite by viewModel.pendingWhatsAppInvite.collectAsStateWithLifecycle()
     val activeRoomsState by viewModel.activeRooms.collectAsStateWithLifecycle()
     val incomingInvite by viewModel.incomingInvite.collectAsStateWithLifecycle()
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
+    val liveKitState by viewModel.liveKitState.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -374,6 +388,13 @@ private fun AuthenticatedQuadCallApp(
                 testTag = "nav_rooms"
             ),
             TopLevelDestination(
+                route = ContactsRoute,
+                labelRes = R.string.nav_contacts,
+                selectedIcon = Icons.Rounded.Contacts,
+                unselectedIcon = Icons.Outlined.Contacts,
+                testTag = "nav_contacts"
+            ),
+            TopLevelDestination(
                 route = KeypadRoute,
                 labelRes = R.string.nav_keypad,
                 selectedIcon = Icons.Rounded.Dialpad,
@@ -409,6 +430,7 @@ private fun AuthenticatedQuadCallApp(
                     destinations.forEach { dest ->
                         val selected = when (dest.route) {
                             is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                            is ContactsRoute -> currentDestination?.hasRoute<ContactsRoute>() == true
                             is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
                             is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
                             is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
@@ -449,6 +471,7 @@ private fun AuthenticatedQuadCallApp(
                     destinations.forEach { dest ->
                         val selected = when (dest.route) {
                             is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                            is ContactsRoute -> currentDestination?.hasRoute<ContactsRoute>() == true
                             is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
                             is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
                             is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
@@ -510,12 +533,25 @@ private fun AuthenticatedQuadCallApp(
                         }
                     ) {
                         composable<HomeRoute> {
+                            val syncedList = (syncedContactsState as? UiState.Success)?.data.orEmpty()
                             HomeDashboardScreen(
                                 userProfileState = userProfileState,
                                 contactsState = contactsState,
                                 activeRoomsState = activeRoomsState,
                                 preferences = preferences,
+                                hasContactsPermission = hasContactsPermission,
+                                onQuadCallSyncedCount = syncedList.count { it.isOnQuadCall },
+                                invitableContactsCount = syncedList.count { !it.isOnQuadCall },
                                 onToggleTheme = { viewModel.toggleThemeLightDark() },
+                                onOpenContactsSync = {
+                                    navController.navigate(ContactsRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
                                 onCreateRoom = { roomName, mode ->
                                     viewModel.createAndEnterRoom(roomName, mode) { code ->
                                         navController.navigate(ActiveCallRoute(code))
@@ -542,6 +578,61 @@ private fun AuthenticatedQuadCallApp(
                                 },
                                 onCopiedToast = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+
+                        composable<ContactsRoute> {
+                            ContactsSyncScreen(
+                                userProfileState = userProfileState,
+                                hasContactsPermission = hasContactsPermission,
+                                syncedContactsState = syncedContactsState,
+                                isSyncing = isSyncingPhonebook,
+                                searchQuery = contactsSearchQuery,
+                                selectedFilter = contactsFilter,
+                                pendingWhatsAppInvite = pendingWhatsAppInvite,
+                                onContactsPermissionResult = { granted ->
+                                    viewModel.syncPhonebookContacts(granted)
+                                },
+                                onRefreshSync = {
+                                    viewModel.syncPhonebookContacts()
+                                },
+                                onSearchQueryChange = { q ->
+                                    viewModel.updateContactsSearchQuery(q)
+                                },
+                                onFilterChange = { filter ->
+                                    viewModel.updateContactsFilter(filter)
+                                },
+                                onLinkPhoneNumber = { raw ->
+                                    viewModel.linkMyPhoneNumber(raw)
+                                },
+                                onCallContact = { item, mode ->
+                                    val code = item.matchedUser?.dialCode
+                                    if (!code.isNullOrBlank()) {
+                                        viewModel.dialFriendByCode(code, mode) { roomCode ->
+                                            navController.navigate(ActiveCallRoute(roomCode))
+                                        }
+                                    }
+                                },
+                                onSaveToSpeedDial = { item ->
+                                    viewModel.saveSyncedContact(item)
+                                },
+                                onOpenWhatsAppInvite = { contact, mode ->
+                                    viewModel.openWhatsAppInviteForContact(contact, mode)
+                                },
+                                onInviteModeChange = { mode ->
+                                    viewModel.updatePendingWhatsAppInviteMode(mode)
+                                },
+                                onSendWhatsAppInvite = { shareQr ->
+                                    viewModel.sendWhatsAppInvite(context, shareQr)
+                                },
+                                onJoinInvitedRoom = {
+                                    viewModel.joinPendingInviteRoom { code ->
+                                        navController.navigate(ActiveCallRoute(code))
+                                    }
+                                },
+                                onDismissInvite = {
+                                    viewModel.dismissWhatsAppInvite()
                                 }
                             )
                         }
@@ -585,16 +676,21 @@ private fun AuthenticatedQuadCallApp(
                         }
 
                         composable<SettingsRoute> {
+                            val profile = (userProfileState as? UiState.Success)?.data
                             SettingsScreen(
                                 preferences = preferences,
                                 userEmail = userEmail,
+                                linkedPhoneNumber = profile?.phoneNumber,
+                                liveKitConfigStatus = liveKitState.configStatus,
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
+                                onSetAutoGainControl = { viewModel.setAutoGainControl(it) },
                                 onSetSpatialAudio = { viewModel.setSpatialAudio(it) },
                                 onSetLowDataMode = { viewModel.setLowDataMode(it) },
                                 onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
                                 onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
                                 onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
+                                onLinkPhoneNumber = { raw -> viewModel.linkMyPhoneNumber(raw) },
                                 onSignOut = {
                                     signOut(
                                         credentialManager = credentialManager,
@@ -614,9 +710,14 @@ private fun AuthenticatedQuadCallApp(
                                 currentUserId = currentUserId,
                                 callState = activeCallState,
                                 rtcState = rtcState,
+                                liveKitState = liveKitState,
                                 eglBase = viewModel.rtcEngine.eglBase,
+                                onInitLiveKitRenderer = { renderer ->
+                                    viewModel.liveKitCallingService.initVideoRenderer(renderer)
+                                },
                                 preferences = preferences,
                                 contactsState = contactsState,
+                                syncedContactsState = syncedContactsState,
                                 onAttachRoom = { hasMic, hasCam ->
                                     viewModel.attachToCallRoom(route.roomCode, hasMic, hasCam)
                                 },
@@ -626,6 +727,7 @@ private fun AuthenticatedQuadCallApp(
                                 onToggleSpeaker = { viewModel.toggleSpeakerphone() },
                                 onToggleLowData = { viewModel.setLowDataMode(!preferences.lowDataMode) },
                                 onToggleAiNoise = { viewModel.setAiNoiseCancellation(!preferences.aiNoiseCancellation) },
+                                onToggleAutoGainControl = { viewModel.setAutoGainControl(!preferences.autoGainControl) },
                                 onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
                                 onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
                                 onLeaveCall = {

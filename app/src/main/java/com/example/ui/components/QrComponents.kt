@@ -161,11 +161,12 @@ fun QrInviteCard(
                 }
                 Button(
                     onClick = {
+                        val webLink = QrCodeHelper.buildWebInviteLink(roomCode, callMode)
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(
                                 Intent.EXTRA_TEXT,
-                                "Join my encrypted 4-person QuadCall ($roomName): $inviteUri (Room Code: $roomCode)"
+                                "Join my encrypted 4-person QuadCall ($roomName): $webLink (Room Code: $roomCode)"
                             )
                         }
                         context.startActivity(Intent.createChooser(sendIntent, "Share QuadCall QR Invite"))

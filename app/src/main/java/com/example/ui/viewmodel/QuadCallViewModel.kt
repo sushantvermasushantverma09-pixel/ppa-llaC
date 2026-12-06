@@ -1,7 +1,10 @@
 package com.example.ui.viewmodel
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firestore.QuadCallRepository
@@ -10,20 +13,31 @@ import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
 import com.example.data.model.CallRoom
 import com.example.data.model.ContactEntry
+import com.example.data.model.ContactsFilter
 import com.example.data.model.InviteStatus
 import com.example.data.model.NetworkQuality
+import com.example.data.model.PendingWhatsAppInvite
+import com.example.data.model.PhonebookContact
 import com.example.data.model.RoomParticipant
 import com.example.data.model.RoomStatus
+import com.example.data.model.SyncedContactItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.rtc.LiveKitCallingService
+import com.example.rtc.LiveKitCallingState
+import com.example.rtc.LiveKitConfigStatus
 import com.example.rtc.RtcEngineState
 import com.example.rtc.WebRtcEngine
 import com.example.service.CallNotificationAction
 import com.example.service.CallNotificationBus
 import com.example.service.CallNotificationService
+import com.example.util.PhoneNumberHelper
+import com.example.util.PhonebookContactsHelper
+import com.example.util.WhatsAppInviteHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -102,6 +116,27 @@ class QuadCallViewModel(
     private val _callEndedEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val callEndedEvent = _callEndedEvent.asSharedFlow()
 
+    private val _hasContactsPermission = MutableStateFlow(
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+    )
+    val hasContactsPermission: StateFlow<Boolean> = _hasContactsPermission.asStateFlow()
+
+    private val _syncedContacts = MutableStateFlow<UiState<List<SyncedContactItem>>>(UiState.Success(emptyList()))
+    val syncedContacts: StateFlow<UiState<List<SyncedContactItem>>> = _syncedContacts.asStateFlow()
+
+    private val _isSyncingPhonebook = MutableStateFlow(false)
+    val isSyncingPhonebook: StateFlow<Boolean> = _isSyncingPhonebook.asStateFlow()
+
+    private val _contactsSearchQuery = MutableStateFlow("")
+    val contactsSearchQuery: StateFlow<String> = _contactsSearchQuery.asStateFlow()
+
+    private val _contactsFilter = MutableStateFlow(ContactsFilter.ALL)
+    val contactsFilter: StateFlow<ContactsFilter> = _contactsFilter.asStateFlow()
+
+    private val _pendingWhatsAppInvite = MutableStateFlow<PendingWhatsAppInvite?>(null)
+    val pendingWhatsAppInvite: StateFlow<PendingWhatsAppInvite?> = _pendingWhatsAppInvite.asStateFlow()
+
     private var activeRoomCode: String? = null
     private var roomObserverJob: Job? = null
     private var signalObserverJob: Job? = null
@@ -109,6 +144,7 @@ class QuadCallViewModel(
     private val participantMap = mutableMapOf<String, RoomParticipant>()
 
     val rtcEngine: WebRtcEngine = WebRtcEngine(appContext) { toUid, type, payload, sdpMid, sdpMLineIndex ->
+        if (liveKitCallingService.state.value.isActive) return@WebRtcEngine
         val roomCode = activeRoomCode ?: return@WebRtcEngine
         viewModelScope.launch {
             repository.sendWebRtcSignal(roomCode, toUid, type, payload, sdpMid, sdpMLineIndex)
@@ -117,14 +153,36 @@ class QuadCallViewModel(
 
     val rtcState: StateFlow<RtcEngineState> = rtcEngine.state
 
+    val liveKitCallingService: LiveKitCallingService = LiveKitCallingService(appContext)
+    val liveKitState: StateFlow<LiveKitCallingState> = liveKitCallingService.state
+
+    private var liveKitConnectJob: Job? = null
+
     init {
         viewModelScope.launch {
             repository.ensureUserProfile().onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Failed to sync user profile")
             }
+            if (_hasContactsPermission.value) {
+                syncPhonebookContacts(granted = true)
+            }
         }
         observeIncomingAlertSideEffects()
         observeNotificationActionBus()
+        observeRnnoiseTelemetry()
+    }
+
+    private fun observeRnnoiseTelemetry() {
+        viewModelScope.launch {
+            liveKitCallingService.state.collectLatest { lkState ->
+                val attenuation = if (preferences.value.aiNoiseCancellation) {
+                    lkState.rnnoiseTelemetry.attenuationDb
+                } else {
+                    0
+                }
+                _activeCallState.update { it.copy(noiseSuppressionDb = attenuation) }
+            }
+        }
     }
 
     private fun observeIncomingAlertSideEffects() {
@@ -194,9 +252,49 @@ class QuadCallViewModel(
     fun setAiNoiseCancellation(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepository.setAiNoiseCancellation(enabled)
-            rtcEngine.updateNoiseCancellation(enabled)
+            _activeCallState.update {
+                it.copy(
+                    noiseSuppressionDb = if (enabled) {
+                        liveKitCallingService.state.value.rnnoiseTelemetry.attenuationDb.takeIf { db -> db < 0 } ?: -24
+                    } else {
+                        0
+                    }
+                )
+            }
+            val hasMic = ContextCompat.checkSelfPermission(
+                appContext, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (liveKitCallingService.state.value.isActive) {
+                liveKitCallingService.updateAudioProcessing(
+                    aiNoiseCancellation = enabled,
+                    autoGainControl = preferences.value.autoGainControl,
+                    currentlyMuted = _activeCallState.value.localMuted,
+                    hasMicPermission = hasMic
+                )
+            } else {
+                rtcEngine.updateNoiseCancellation(enabled)
+            }
             activeRoomCode?.let { code ->
                 syncLocalParticipantDoc(code)
+            }
+        }
+    }
+
+    fun setAutoGainControl(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setAutoGainControl(enabled)
+            val hasMic = ContextCompat.checkSelfPermission(
+                appContext, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (liveKitCallingService.state.value.isActive) {
+                liveKitCallingService.updateAudioProcessing(
+                    aiNoiseCancellation = preferences.value.aiNoiseCancellation,
+                    autoGainControl = enabled,
+                    currentlyMuted = _activeCallState.value.localMuted,
+                    hasMicPermission = hasMic
+                )
+            } else {
+                rtcEngine.updateAutoGainControl(enabled)
             }
         }
     }
@@ -213,6 +311,7 @@ class QuadCallViewModel(
         viewModelScope.launch {
             prefsRepository.setLowDataMode(enabled)
             rtcEngine.updateAdaptiveAndLowData(enabled)
+            liveKitCallingService.updateLowData(enabled)
             activeRoomCode?.let { code ->
                 syncLocalParticipantDoc(code)
             }
@@ -243,6 +342,198 @@ class QuadCallViewModel(
         viewModelScope.launch {
             repository.removeContact(contactId)
                 .onFailure { _toastEvents.tryEmit(it.localizedMessage ?: "Failed to remove contact") }
+        }
+    }
+
+    fun updateContactsSearchQuery(query: String) {
+        _contactsSearchQuery.value = query
+    }
+
+    fun updateContactsFilter(filter: ContactsFilter) {
+        _contactsFilter.value = filter
+    }
+
+    fun syncPhonebookContacts(granted: Boolean? = null) {
+        val isGranted = granted ?: (
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+            )
+        _hasContactsPermission.value = isGranted
+        if (!isGranted) return
+        if (_isSyncingPhonebook.value) return
+
+        viewModelScope.launch {
+            _isSyncingPhonebook.value = true
+            if (_syncedContacts.value !is UiState.Success ||
+                (_syncedContacts.value as? UiState.Success)?.data.isNullOrEmpty()
+            ) {
+                _syncedContacts.value = UiState.Loading
+            }
+            try {
+                val rawContacts = PhonebookContactsHelper.loadPhonebookContacts(appContext)
+                val hashes = rawContacts.map { it.phoneHash }
+                val matchedMap = repository.matchPhoneHashes(hashes).getOrElse { emptyMap() }
+                val myProfileHash = (userProfile.value as? UiState.Success)?.data?.phoneHash
+
+                val synced = rawContacts
+                    .filter { it.phoneHash != myProfileHash }
+                    .map { phonebook ->
+                        val match = matchedMap[phonebook.phoneHash]?.takeIf { it.ownerUid != currentUserId }
+                        SyncedContactItem(phonebook = phonebook, matchedUser = match)
+                    }
+                    .sortedWith(
+                        compareByDescending<SyncedContactItem> { it.isOnQuadCall }
+                            .thenByDescending { it.phonebook.hasWhatsApp }
+                            .thenBy { it.phonebook.displayName.lowercase() }
+                    )
+                _syncedContacts.value = UiState.Success(synced)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncedContacts.value = UiState.Error(e.localizedMessage ?: "Failed to sync phonebook contacts")
+            } finally {
+                _isSyncingPhonebook.value = false
+            }
+        }
+    }
+
+    fun linkMyPhoneNumber(rawPhone: String) {
+        viewModelScope.launch {
+            val iso = PhoneNumberHelper.resolveDefaultCountryIso(appContext)
+            repository.linkPhoneNumber(rawPhone, iso)
+                .onSuccess { updated ->
+                    _toastEvents.tryEmit("Linked ${updated.phoneNumber} to QuadCall")
+                    if (_hasContactsPermission.value) {
+                        syncPhonebookContacts(granted = true)
+                    }
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to link phone number")
+                }
+        }
+    }
+
+    fun saveSyncedContact(item: SyncedContactItem, speedDialSlot: Int = 0) {
+        val matched = item.matchedUser ?: return
+        addContactByDialCode(matched.dialCode, speedDialSlot)
+    }
+
+    fun openWhatsAppInviteForContact(contact: PhonebookContact, callMode: CallMode = CallMode.VIDEO) {
+        val activeRoom = (activeRooms.value as? UiState.Success)?.data?.firstOrNull {
+            it.participantUids.size < 4
+        }
+        val roomCode = activeRoom?.roomCode ?: Random.nextInt(100000, 999999).toString()
+        val roomName = activeRoom?.roomName ?: "${currentDisplayName()} & ${contact.displayName}".take(50)
+        _pendingWhatsAppInvite.value = PendingWhatsAppInvite(
+            contact = contact,
+            roomCode = roomCode,
+            roomName = roomName,
+            callMode = callMode,
+            isRoomReady = activeRoom != null,
+            isBusy = false
+        )
+    }
+
+    fun updatePendingWhatsAppInviteMode(mode: CallMode) {
+        _pendingWhatsAppInvite.update { current ->
+            current?.copy(callMode = mode)
+        }
+    }
+
+    fun dismissWhatsAppInvite() {
+        _pendingWhatsAppInvite.value = null
+    }
+
+    fun sendWhatsAppInvite(context: Context, shareQrImage: Boolean) {
+        val pending = _pendingWhatsAppInvite.value ?: return
+        viewModelScope.launch {
+            _pendingWhatsAppInvite.update { it?.copy(isBusy = true) }
+            val prefs = preferences.value
+            val createdRoom = if (pending.isRoomReady) {
+                Result.success(
+                    CallRoom(
+                        roomCode = pending.roomCode,
+                        roomName = pending.roomName,
+                        callMode = pending.callMode.name
+                    )
+                )
+            } else {
+                repository.createCallRoom(
+                    roomName = pending.roomName,
+                    callMode = pending.callMode,
+                    lowDataMode = prefs.lowDataMode,
+                    noiseCancellationEnabled = prefs.aiNoiseCancellation,
+                    spatialAudioEnabled = prefs.spatialAudio,
+                    displayName = currentDisplayName(),
+                    preferredRoomCode = pending.roomCode
+                )
+            }
+
+            createdRoom.onSuccess { room ->
+                _pendingWhatsAppInvite.update {
+                    it?.copy(
+                        roomCode = room.roomCode,
+                        roomName = room.roomName,
+                        isRoomReady = true,
+                        isBusy = false
+                    )
+                }
+                val myDialCode = (userProfile.value as? UiState.Success)?.data?.dialCode.orEmpty()
+                val msg = WhatsAppInviteHelper.buildInviteMessage(
+                    inviterName = currentDisplayName(),
+                    inviterDialCode = myDialCode,
+                    roomCode = room.roomCode,
+                    callMode = pending.callMode
+                )
+                val launched = if (shareQrImage) {
+                    WhatsAppInviteHelper.shareQrInviteToWhatsApp(
+                        context = context,
+                        roomCode = room.roomCode,
+                        callMode = pending.callMode,
+                        message = msg
+                    )
+                } else {
+                    WhatsAppInviteHelper.openWhatsAppDirectChat(
+                        context = context,
+                        phoneE164 = pending.contact.normalizedE164,
+                        message = msg
+                    )
+                }
+                if (!launched) {
+                    _toastEvents.tryEmit("Unable to open WhatsApp or share sheet")
+                }
+            }.onFailure { err ->
+                _pendingWhatsAppInvite.update { it?.copy(isBusy = false) }
+                _toastEvents.tryEmit(err.localizedMessage ?: "Failed to prepare invite room")
+            }
+        }
+    }
+
+    fun joinPendingInviteRoom(onJoined: (String) -> Unit) {
+        val pending = _pendingWhatsAppInvite.value ?: return
+        viewModelScope.launch {
+            if (pending.isRoomReady) {
+                _pendingWhatsAppInvite.value = null
+                onJoined(pending.roomCode)
+                return@launch
+            }
+            _pendingWhatsAppInvite.update { it?.copy(isBusy = true) }
+            val prefs = preferences.value
+            repository.createCallRoom(
+                roomName = pending.roomName,
+                callMode = pending.callMode,
+                lowDataMode = prefs.lowDataMode,
+                noiseCancellationEnabled = prefs.aiNoiseCancellation,
+                spatialAudioEnabled = prefs.spatialAudio,
+                displayName = currentDisplayName(),
+                preferredRoomCode = pending.roomCode
+            ).onSuccess { room ->
+                _pendingWhatsAppInvite.value = null
+                onJoined(room.roomCode)
+            }.onFailure { err ->
+                _pendingWhatsAppInvite.update { it?.copy(isBusy = false) }
+                _toastEvents.tryEmit(err.localizedMessage ?: "Failed to enter call room")
+            }
         }
     }
 
@@ -441,13 +732,65 @@ class QuadCallViewModel(
                     return@collectLatest
                 }
                 val isVideo = room.parsedCallMode == CallMode.VIDEO
-                if (!rtcEngine.state.value.isInitialized) {
+                val lkStatus = liveKitCallingService.refreshConfigStatus()
+                val lkState = liveKitCallingService.state.value
+
+                if (lkStatus is LiveKitConfigStatus.Ready && !lkState.isActive && !rtcEngine.state.value.isInitialized) {
+                    _activeCallState.update {
+                        it.copy(
+                            room = room,
+                            localMuted = false,
+                            localVideoEnabled = isVideo && hasCameraPermission
+                        )
+                    }
+                    CallNotificationService.startOngoingCall(
+                        context = appContext,
+                        roomCode = room.roomCode,
+                        roomName = room.roomName,
+                        transportLabel = "LiveKit Cloud TLS"
+                    )
+                    liveKitConnectJob?.cancel()
+                    liveKitConnectJob = viewModelScope.launch {
+                        val connectResult = liveKitCallingService.connectToRoom(
+                            roomCode = room.roomCode,
+                            localUserId = currentUserId,
+                            displayName = currentDisplayName(),
+                            enableVideo = isVideo,
+                            hasMicPermission = hasMicPermission,
+                            hasCameraPermission = hasCameraPermission,
+                            aiNoiseCancellation = prefs.aiNoiseCancellation,
+                            autoGainControl = prefs.autoGainControl,
+                            lowData = prefs.lowDataMode
+                        )
+                        if (connectResult.isFailure && activeRoomCode == roomCode && !rtcEngine.state.value.isInitialized) {
+                            _toastEvents.tryEmit("LiveKit unavailable; switching to E2EE mesh")
+                            rtcEngine.startSession(
+                                localUserId = currentUserId,
+                                enableVideo = isVideo,
+                                hasMicPermission = hasMicPermission,
+                                hasCameraPermission = hasCameraPermission,
+                                aiNoiseCancellation = prefs.aiNoiseCancellation,
+                                autoGainControl = prefs.autoGainControl,
+                                spatialAudio = prefs.spatialAudio,
+                                lowData = prefs.lowDataMode
+                            )
+                            CallNotificationService.startOngoingCall(
+                                context = appContext,
+                                roomCode = room.roomCode,
+                                roomName = room.roomName,
+                                transportLabel = "E2EE 4-Person Mesh"
+                            )
+                            rtcEngine.syncMeshPeers(room.participantUids)
+                        }
+                    }
+                } else if (lkStatus !is LiveKitConfigStatus.Ready && !rtcEngine.state.value.isInitialized) {
                     rtcEngine.startSession(
                         localUserId = currentUserId,
                         enableVideo = isVideo,
                         hasMicPermission = hasMicPermission,
                         hasCameraPermission = hasCameraPermission,
                         aiNoiseCancellation = prefs.aiNoiseCancellation,
+                        autoGainControl = prefs.autoGainControl,
                         spatialAudio = prefs.spatialAudio,
                         lowData = prefs.lowDataMode
                     )
@@ -458,19 +801,27 @@ class QuadCallViewModel(
                             localVideoEnabled = isVideo && hasCameraPermission
                         )
                     }
-                    CallNotificationService.startOngoingCall(appContext, room.roomCode, room.roomName)
+                    CallNotificationService.startOngoingCall(
+                        context = appContext,
+                        roomCode = room.roomCode,
+                        roomName = room.roomName,
+                        transportLabel = "E2EE 4-Person Mesh"
+                    )
                 } else {
                     _activeCallState.update { it.copy(room = room) }
                 }
 
                 syncParticipantObservers(roomCode, room.participantUids)
-                rtcEngine.syncMeshPeers(room.participantUids)
+                if (!liveKitCallingService.state.value.isActive) {
+                    rtcEngine.syncMeshPeers(room.participantUids)
+                }
             }
         }
 
         signalObserverJob?.cancel()
         signalObserverJob = viewModelScope.launch {
             repository.observeIncomingSignals(roomCode, currentUserId).collectLatest { signals ->
+                if (liveKitCallingService.state.value.isActive) return@collectLatest
                 signals.forEach { sig ->
                     rtcEngine.handleIncomingSignal(sig) { consumedId ->
                         viewModelScope.launch {
@@ -511,7 +862,11 @@ class QuadCallViewModel(
 
     fun toggleLocalMute() {
         val next = !_activeCallState.value.localMuted
-        rtcEngine.updateAudioMuted(next)
+        if (liveKitCallingService.state.value.isActive) {
+            liveKitCallingService.setMicrophoneMuted(next)
+        } else {
+            rtcEngine.updateAudioMuted(next)
+        }
         _activeCallState.update { it.copy(localMuted = next) }
         activeRoomCode?.let { code ->
             viewModelScope.launch { syncLocalParticipantDoc(code) }
@@ -524,7 +879,11 @@ class QuadCallViewModel(
             return
         }
         val next = !_activeCallState.value.localVideoEnabled
-        rtcEngine.updateVideoEnabled(next)
+        if (liveKitCallingService.state.value.isActive) {
+            liveKitCallingService.setVideoEnabled(next)
+        } else {
+            rtcEngine.updateVideoEnabled(next)
+        }
         _activeCallState.update { it.copy(localVideoEnabled = next) }
         activeRoomCode?.let { code ->
             viewModelScope.launch { syncLocalParticipantDoc(code) }
@@ -532,12 +891,21 @@ class QuadCallViewModel(
     }
 
     fun toggleSpeakerphone() {
-        val next = !rtcEngine.state.value.speakerphoneOn
-        rtcEngine.setSpeakerphone(next)
+        if (liveKitCallingService.state.value.isActive) {
+            val next = !liveKitCallingService.state.value.speakerphoneOn
+            liveKitCallingService.setSpeakerphone(next)
+        } else {
+            val next = !rtcEngine.state.value.speakerphoneOn
+            rtcEngine.setSpeakerphone(next)
+        }
     }
 
     fun switchCamera() {
-        rtcEngine.switchCamera()
+        if (liveKitCallingService.state.value.isActive) {
+            liveKitCallingService.switchCamera()
+        } else {
+            rtcEngine.switchCamera()
+        }
     }
 
     private suspend fun syncLocalParticipantDoc(roomCode: String) {
@@ -545,7 +913,12 @@ class QuadCallViewModel(
         val room = call.room
         val slot = room?.participantUids?.indexOf(currentUserId)?.coerceIn(0, 3) ?: 0
         val prefs = preferences.value
-        val quality = if (prefs.lowDataMode) NetworkQuality.LOW_DATA else rtcEngine.state.value.currentNetworkQuality
+        val engineQuality = if (liveKitCallingService.state.value.isActive) {
+            liveKitCallingService.state.value.currentNetworkQuality
+        } else {
+            rtcEngine.state.value.currentNetworkQuality
+        }
+        val quality = if (prefs.lowDataMode) NetworkQuality.LOW_DATA else engineQuality
         repository.upsertParticipantState(
             roomCode = roomCode,
             displayName = currentDisplayName(),
@@ -559,6 +932,8 @@ class QuadCallViewModel(
 
     private fun cleanupLocalCallSession() {
         activeRoomCode = null
+        liveKitConnectJob?.cancel()
+        liveKitConnectJob = null
         roomObserverJob?.cancel()
         roomObserverJob = null
         signalObserverJob?.cancel()
@@ -566,6 +941,7 @@ class QuadCallViewModel(
         participantObserverJobs.values.forEach { it.cancel() }
         participantObserverJobs.clear()
         participantMap.clear()
+        liveKitCallingService.disconnect()
         rtcEngine.release()
         CallNotificationService.stopService(appContext)
         _activeCallState.value = ActiveCallUiState()
@@ -601,6 +977,7 @@ class QuadCallViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        liveKitCallingService.release()
         rtcEngine.release()
     }
 

@@ -21,7 +21,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NoPhotography
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SpatialAudio
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,32 +33,49 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import com.example.R
 import com.example.data.model.AppPreferences
 import com.example.data.model.ThemeMode
+import com.example.rtc.LiveKitConfigStatus
 
 @Composable
 fun SettingsScreen(
     preferences: AppPreferences,
     userEmail: String?,
+    linkedPhoneNumber: String?,
+    liveKitConfigStatus: LiveKitConfigStatus,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAiNoiseCancellation: (Boolean) -> Unit,
+    onSetAutoGainControl: (Boolean) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetLowDataMode: (Boolean) -> Unit,
     onSetHighVolumeRingtone: (Boolean) -> Unit,
     onSetVibrate: (Boolean) -> Unit,
     onTestIncomingAlert: () -> Unit,
+    onLinkPhoneNumber: (String) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showPhoneDialog by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -113,11 +132,20 @@ fun SettingsScreen(
 
                 SettingToggleRow(
                     icon = Icons.Rounded.GraphicEq,
-                    title = "Deep-Learning Noise Cancellation",
-                    subtitle = "Removes 80–90% of traffic, fan, and ambient noise in real time",
+                    title = stringResource(R.string.settings_rnnoise_title),
+                    subtitle = stringResource(R.string.settings_rnnoise_subtitle),
                     checked = preferences.aiNoiseCancellation,
                     onCheckedChange = onSetAiNoiseCancellation,
                     testTag = "toggle_ai_noise"
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                SettingToggleRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "Automatic Gain Control (AGC)",
+                    subtitle = "Automatically balances microphone volume to maintain a steady level",
+                    checked = preferences.autoGainControl,
+                    onCheckedChange = onSetAutoGainControl,
+                    testTag = "toggle_auto_gain_control"
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 SettingToggleRow(
@@ -218,6 +246,21 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                val lkSummary = when (liveKitConfigStatus) {
+                    is LiveKitConfigStatus.Ready ->
+                        "LiveKit SDK Initialized • ${liveKitConfigStatus.config.hostLabel} (${liveKitConfigStatus.config.maskedKeyHint})"
+                    is LiveKitConfigStatus.MissingOrPlaceholder ->
+                        "LiveKit SFU: Awaiting Secrets (using E2EE P2P mesh fallback)"
+                    is LiveKitConfigStatus.InvalidUrl ->
+                        "LiveKit SFU: Invalid wss:// URL in Secrets (using E2EE P2P mesh fallback)"
+                }
+                Text(
+                    text = lkSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("settings_livekit_status")
+                )
             }
         }
 
@@ -234,6 +277,28 @@ fun SettingsScreen(
                     text = "Signed in as ${userEmail ?: "Google Account"}",
                     style = MaterialTheme.typography.bodyMedium
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (linkedPhoneNumber.isNullOrBlank()) {
+                            "Phone: Not linked yet"
+                        } else {
+                            "Phone: $linkedPhoneNumber"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showPhoneDialog = true },
+                        modifier = Modifier.testTag("settings_link_phone_button")
+                    ) {
+                        Text(if (linkedPhoneNumber.isNullOrBlank()) "Link Number" else "Change")
+                    }
+                }
                 Button(
                     onClick = onSignOut,
                     colors = ButtonDefaults.buttonColors(
@@ -251,6 +316,50 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showPhoneDialog) {
+        var phoneDraft by remember { mutableStateOf(linkedPhoneNumber.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showPhoneDialog = false },
+            title = { Text("Link Phone Number") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Your number is SHA-256 hashed so friends with your contact saved can find and call you on QuadCall.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = phoneDraft,
+                        onValueChange = { raw ->
+                            phoneDraft = raw.filter { it.isDigit() || it == '+' || it == ' ' }.take(20)
+                        },
+                        label = { Text("Mobile Number") },
+                        placeholder = { Text("+91 98765 43210") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onLinkPhoneNumber(phoneDraft)
+                        showPhoneDialog = false
+                    },
+                    enabled = phoneDraft.count { it.isDigit() } >= 7
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPhoneDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -288,7 +397,9 @@ private fun SettingToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(testTag)
         )
     }
 }

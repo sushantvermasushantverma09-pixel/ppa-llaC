@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.rtc.LiveKitConfig
 import com.example.rtc.RingtoneController
 
 class CallNotificationService : Service() {
@@ -55,7 +56,13 @@ class CallNotificationService : Service() {
                 ringtoneController.stopRinging()
                 val roomCode = intent.getStringExtra(EXTRA_ROOM_CODE).orEmpty()
                 val roomName = intent.getStringExtra(EXTRA_ROOM_NAME) ?: "4-Person Room"
-                val notification = buildOngoingCallNotification(roomCode, roomName)
+                val requestedTransport = intent.getStringExtra(EXTRA_TRANSPORT_LABEL)
+                val transportLabel = requestedTransport ?: if (LiveKitConfig.fromBuildConfig().isReady) {
+                    "LiveKit Cloud TLS"
+                } else {
+                    "E2EE 4-Person Mesh"
+                }
+                val notification = buildOngoingCallNotification(roomCode, roomName, transportLabel)
                 startForegroundSafe(notification, includeCaptureTypes = true)
             }
             ACTION_STOP_RINGTONE -> {
@@ -163,7 +170,11 @@ class CallNotificationService : Service() {
             .build()
     }
 
-    private fun buildOngoingCallNotification(roomCode: String, roomName: String): Notification {
+    private fun buildOngoingCallNotification(
+        roomCode: String,
+        roomName: String,
+        transportLabel: String
+    ): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
             200,
@@ -191,7 +202,7 @@ class CallNotificationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ONGOING_ID)
             .setSmallIcon(R.drawable.ic_call_notification)
             .setContentTitle("QuadCall Encrypted Session")
-            .setContentText("E2EE 4-Person Room #$roomCode • Screen Share Locked")
+            .setContentText("$transportLabel • Room #$roomCode • Screen Share Locked")
             .setContentIntent(contentIntent)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
@@ -255,6 +266,7 @@ class CallNotificationService : Service() {
         const val EXTRA_CALL_MODE = "extra_call_mode"
         const val EXTRA_HIGH_VOLUME = "extra_high_volume"
         const val EXTRA_VIBRATE = "extra_vibrate"
+        const val EXTRA_TRANSPORT_LABEL = "extra_transport_label"
 
         fun startIncomingCallAlert(
             context: Context,
@@ -281,11 +293,19 @@ class CallNotificationService : Service() {
             }
         }
 
-        fun startOngoingCall(context: Context, roomCode: String, roomName: String) {
+        fun startOngoingCall(
+            context: Context,
+            roomCode: String,
+            roomName: String,
+            transportLabel: String? = null
+        ) {
             val intent = Intent(context, CallNotificationService::class.java).apply {
                 action = ACTION_START_ONGOING
                 putExtra(EXTRA_ROOM_CODE, roomCode)
                 putExtra(EXTRA_ROOM_NAME, roomName)
+                if (!transportLabel.isNullOrBlank()) {
+                    putExtra(EXTRA_TRANSPORT_LABEL, transportLabel)
+                }
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)

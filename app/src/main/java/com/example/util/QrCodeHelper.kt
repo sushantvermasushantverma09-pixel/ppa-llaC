@@ -21,6 +21,10 @@ object QrCodeHelper {
         return "quadcall://room/$roomCode?mode=${callMode.name}"
     }
 
+    fun buildWebInviteLink(roomCode: String, callMode: CallMode): String {
+        return "https://quadcall.app/room/$roomCode?mode=${callMode.name}"
+    }
+
     fun parseInvitePayload(raw: String): ParsedQrInvite? {
         val trimmed = raw.trim()
         if (trimmed.matches(Regex("^[0-9]{6}$"))) {
@@ -28,7 +32,11 @@ object QrCodeHelper {
         }
         return try {
             val uri = trimmed.toUri()
-            if (uri.scheme == "quadcall" && uri.host == "room") {
+            val isQuadDeepLink = uri.scheme == "quadcall" && uri.host == "room"
+            val isWebInviteLink = (uri.scheme == "https" || uri.scheme == "http") &&
+                uri.host == "quadcall.app" &&
+                uri.path?.startsWith("/room") == true
+            if (isQuadDeepLink || isWebInviteLink) {
                 val code = uri.lastPathSegment?.filter { it.isDigit() } ?: return null
                 if (code.length != 6) return null
                 val mode = uri.getQueryParameter("mode")?.let { CallMode.fromString(it) }
