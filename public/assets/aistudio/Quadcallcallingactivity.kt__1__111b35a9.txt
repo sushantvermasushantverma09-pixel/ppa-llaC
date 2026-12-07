@@ -1,0 +1,319 @@
+package com.quadcall.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import io.livekit.android.AudioOptions
+import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioSwitchHandler
+import io.livekit.android.events.RoomEvent
+import io.livekit.android.events.collect
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.AudioTrackPublishDefaults
+import io.livekit.android.room.track.LocalAudioTrackOptions
+import kotlinx.coroutines.launch
+
+class QuadCallCallingActivity : ComponentActivity() {
+
+    private var room: Room? = null
+
+    private var callStatus by mutableStateOf("Calling...")
+    private var participantNames by mutableStateOf(listOf<String>())
+    private var isMuted by mutableStateOf(false)
+    private var isVideoEnabled by mutableStateOf(false)
+    private var isSpeakerOn by mutableStateOf(true)
+    private var isLowDataMode by mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val allGranted = grants.values.all { it }
+        if (allGranted) {
+            connectToQuadCall()
+        } else {
+            Toast.makeText(this, "Mic & Camera permissions are required", Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        isVideoEnabled = intent.getBooleanExtra("IS_VIDEO_CALL", false)
+        isLowDataMode = intent.getBooleanExtra("LOW_DATA_MODE", false)
+        val peerName = intent.getStringExtra("PEER_NAME") ?: "Group Call"
+
+        setContent {
+            QuadCallCallingScreen(
+                peerName = peerName,
+                status = callStatus,
+                participants = participantNames,
+                isMuted = isMuted,
+                isVideoEnabled = isVideoEnabled,
+                isSpeakerOn = isSpeakerOn,
+                onToggleSpeaker = { toggleSpeaker() },
+                onToggleVideo = { toggleVideo() },
+                onToggleMute = { toggleMute() },
+                onEndCall = { endCall() }
+            )
+        }
+
+        requestCallPermissions()
+    }
+
+    private fun requestCallPermissions() {
+        val required = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA
+        ).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (required.isEmpty()) {
+            connectToQuadCall()
+        } else {
+            permissionLauncher.launch(required.toTypedArray())
+        }
+    }
+
+    private fun connectToQuadCall() {
+        val wsUrl = intent.getStringExtra("LIVEKIT_WS_URL")
+            ?: "wss://YOUR-PROJECT.livekit.cloud"
+        val token = intent.getStringExtra("LIVEKIT_TOKEN")
+            ?: return
+
+        val audioHandler = AudioSwitchHandler(applicationContext).apply {
+            audioMode = AudioManager.MODE_IN_COMMUNICATION
+        }
+
+        // WebRTC + SFU + Opus (32-64 kbps) + AGC + Echo/Noise Suppression
+        val roomOptions = RoomOptions(
+            adaptiveStream = true,
+            dynacast = true,
+            audioTrackCaptureDefaults = LocalAudioTrackOptions(
+                autoGainControl = true,       // Boosts soft/slow speech automatically
+                echoCancellation = true,      // Prevents speaker echo
+                noiseSuppression = true,      // Built-in WebRTC noise filter
+                highPassFilter = true,
+                typingNoiseDetection = true
+            ),
+            audioTrackPublishDefaults = AudioTrackPublishDefaults(
+                audioBitrate = if (isLowDataMode) 32_000 else 64_000, // Opus 32-64 kbps
+                dtx = true
+            )
+        )
+
+        val liveKitRoom = LiveKit.create(
+            appContext = applicationContext,
+            options = roomOptions,
+            overrides = LiveKitOverrides(
+                audioOptions = AudioOptions(audioHandler = audioHandler)
+            )
+        )
+        room = liveKitRoom
+
+        lifecycleScope.launch {
+            launch {
+                liveKitRoom.events.collect { event ->
+                    when (event) {
+                        is RoomEvent.Connected -> {
+                            callStatus = "Ringing..."
+                            refreshParticipants(liveKitRoom)
+                        }
+                        is RoomEvent.ParticipantConnected -> {
+                            // Enforce 4-person participant cap (You + 3 remote)
+                            if (liveKitRoom.remoteParticipants.size <= 3) {
+                                callStatus = "Connected (${liveKitRoom.remoteParticipants.size + 1}/4)"
+                                refreshParticipants(liveKitRoom)
+                            }
+                        }
+                        is RoomEvent.ParticipantDisconnected -> {
+                            refreshParticipants(liveKitRoom)
+                            if (liveKitRoom.remoteParticipants.isEmpty()) {
+                                callStatus = "Call Ended"
+                                endCall()
+                            }
+                        }
+                        is RoomEvent.Disconnected -> finish()
+                        else -> Unit
+                    }
+                }
+            }
+
+            try {
+                liveKitRoom.connect(url = wsUrl, token = token)
+                liveKitRoom.localParticipant.setMicrophoneEnabled(true)
+                liveKitRoom.localParticipant.setCameraEnabled(isVideoEnabled)
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@QuadCallCallingActivity,
+                    "Connection failed: ${e.message}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                finish()
+            }
+        }
+    }
+
+    private fun refreshParticipants(liveKitRoom: Room) {
+        val remotes = liveKitRoom.remoteParticipants.values
+            .take(3)
+            .map { it.name ?: it.identity?.value ?: "Caller" }
+        participantNames = listOf("You") + remotes
+    }
+
+    private fun toggleMute() {
+        val currentRoom = room ?: return
+        isMuted = !isMuted
+        lifecycleScope.launch {
+            currentRoom.localParticipant.setMicrophoneEnabled(!isMuted)
+        }
+    }
+
+    private fun toggleVideo() {
+        val currentRoom = room ?: return
+        isVideoEnabled = !isVideoEnabled
+        lifecycleScope.launch {
+            currentRoom.localParticipant.setCameraEnabled(isVideoEnabled)
+        }
+    }
+
+    private fun toggleSpeaker() {
+        isSpeakerOn = !isSpeakerOn
+        val audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        audioManager.isSpeakerphoneOn = isSpeakerOn
+    }
+
+    private fun endCall() {
+        room?.disconnect()
+        room = null
+        finish()
+    }
+
+    override fun onDestroy() {
+        room?.disconnect()
+        room = null
+        super.onDestroy()
+    }
+}
+
+@Composable
+fun QuadCallCallingScreen(
+    peerName: String,
+    status: String,
+    participants: List<String>,
+    isMuted: Boolean,
+    isVideoEnabled: Boolean,
+    isSpeakerOn: Boolean,
+    onToggleSpeaker: () -> Unit,
+    onToggleVideo: () -> Unit,
+    onToggleMute: () -> Unit,
+    onEndCall: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B141A))
+            .padding(horizontal = 16.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("End-to-End Encrypted", color = Color(0xFF8696A0), fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(peerName, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(status, color = Color(0xFF8696A0), fontSize = 14.sp)
+        }
+
+        // Up to 4-person participant display
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (participants.size <= 1) {
+                Box(
+                    modifier = Modifier
+                        .size(110.dp)
+                        .background(Color(0xFF202C33), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = peerName.firstOrNull()?.uppercase() ?: "Q",
+                        color = Color.White,
+                        fontSize = 38.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                participants.chunked(2).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        row.forEach { name ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(140.dp)
+                                    .background(Color(0xFF111B21), RoundedCornerShape(16.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Controls (No Screen Sharing)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF1F2C34), RoundedCornerShape(26.dp))
+                .padding(vertical = 12.dp, horizontal = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onToggleSpeaker) {
+                Text(if (isSpeakerOn) "Speaker" else "Earpiece", color = Color.White)
+            }
+            TextButton(onClick = onToggleVideo) {
+                Text(if (isVideoEnabled) "Video On" else "Video Off", color = Color.White)
+            }
+            TextButton(onClick = onToggleMute) {
+                Text(if (isMuted) "Unmute" else "Mute", color = Color.White)
+            }
+            Button(
+                onClick = onEndCall,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                shape = CircleShape
+            ) {
+                Text("End", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}

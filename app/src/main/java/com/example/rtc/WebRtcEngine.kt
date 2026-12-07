@@ -511,14 +511,24 @@ class WebRtcEngine(
 
     private fun applyBitrateToPeer(pc: PeerConnection, quality: NetworkQuality) {
         runCatching {
+            val targetAudioBitrate = if (quality == NetworkQuality.LOW_DATA) 32_000 else 64_000
             pc.senders.forEach { sender ->
-                if (sender.track()?.kind() == "video") {
-                    val params = sender.parameters
-                    params.encodings.forEach { enc ->
-                        enc.maxBitrateBps = quality.targetBitrateBps
-                        enc.maxFramerate = quality.maxFps
+                when (sender.track()?.kind()) {
+                    "video" -> {
+                        val params = sender.parameters
+                        params.encodings.forEach { enc ->
+                            enc.maxBitrateBps = quality.targetBitrateBps
+                            enc.maxFramerate = quality.maxFps
+                        }
+                        sender.parameters = params
                     }
-                    sender.parameters = params
+                    "audio" -> {
+                        val params = sender.parameters
+                        params.encodings.forEach { enc ->
+                            enc.maxBitrateBps = targetAudioBitrate
+                        }
+                        sender.parameters = params
+                    }
                 }
             }
         }

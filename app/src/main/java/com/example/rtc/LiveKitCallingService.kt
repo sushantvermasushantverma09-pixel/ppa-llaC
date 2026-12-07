@@ -10,10 +10,12 @@ import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioProcessorOptions
+import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrack
@@ -43,6 +45,8 @@ data class LiveKitCallingState(
     val speakerphoneOn: Boolean = true,
     val aiNoiseCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
+    val opusBitrateBps: Int = 64_000,
+    val opusDtxEnabled: Boolean = true,
     val rnnoiseTelemetry: RnnoiseTelemetry = RnnoiseTelemetry(),
     val lastError: String? = null
 )
@@ -119,6 +123,7 @@ class LiveKitCallingService(context: Context) {
 
         return try {
             rnnoiseProcessor.setEnabled(aiNoiseCancellation)
+            val targetOpusBitrate = if (lowData) 32_000 else 64_000
             _state.update {
                 it.copy(
                     configStatus = status,
@@ -129,12 +134,19 @@ class LiveKitCallingService(context: Context) {
                     speakerphoneOn = true,
                     aiNoiseCancellation = aiNoiseCancellation,
                     autoGainControl = autoGainControl,
+                    opusBitrateBps = targetOpusBitrate,
+                    opusDtxEnabled = true,
                     lastError = null
                 )
             }
 
             configureAudioRouting(speakerOn = true)
 
+            val audioHandler = AudioSwitchHandler(appContext).apply {
+                audioMode = AudioManager.MODE_IN_COMMUNICATION
+            }
+
+            // WebRTC + SFU + Opus (32-64 kbps) + DTX + AGC + Echo/Noise Suppression
             val audioCaptureDefaults = LocalAudioTrackOptions(
                 noiseSuppression = aiNoiseCancellation,
                 echoCancellation = true,
@@ -142,13 +154,19 @@ class LiveKitCallingService(context: Context) {
                 highPassFilter = true,
                 typingNoiseDetection = aiNoiseCancellation
             )
+            val audioPublishDefaults = AudioTrackPublishDefaults(
+                audioBitrate = targetOpusBitrate,
+                dtx = true
+            )
             val roomOptions = RoomOptions(
                 adaptiveStream = true,
-                dynacast = !lowData,
-                audioTrackCaptureDefaults = audioCaptureDefaults
+                dynacast = true,
+                audioTrackCaptureDefaults = audioCaptureDefaults,
+                audioTrackPublishDefaults = audioPublishDefaults
             )
             val overrides = LiveKitOverrides(
                 audioOptions = AudioOptions(
+                    audioHandler = audioHandler,
                     audioProcessorOptions = AudioProcessorOptions(
                         capturePostProcessor = rnnoiseProcessor,
                         capturePostBypass = false
@@ -247,7 +265,10 @@ class LiveKitCallingService(context: Context) {
 
     fun updateLowData(lowData: Boolean) {
         _state.update {
-            it.copy(currentNetworkQuality = if (lowData) NetworkQuality.LOW_DATA else NetworkQuality.GOOD)
+            it.copy(
+                currentNetworkQuality = if (lowData) NetworkQuality.LOW_DATA else NetworkQuality.GOOD,
+                opusBitrateBps = if (lowData) 32_000 else 64_000
+            )
         }
     }
 
