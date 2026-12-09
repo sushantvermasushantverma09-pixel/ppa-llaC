@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAiNoiseCancellation: (Boolean) -> Unit,
     onSetAutoGainControl: (Boolean) -> Unit,
+    onSetOpusCodecEnabled: (Boolean) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetLowDataMode: (Boolean) -> Unit,
     onSetHighVolumeRingtone: (Boolean) -> Unit,
@@ -146,6 +148,15 @@ fun SettingsScreen(
                     checked = preferences.autoGainControl,
                     onCheckedChange = onSetAutoGainControl,
                     testTag = "toggle_auto_gain_control"
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                SettingToggleRow(
+                    icon = Icons.Rounded.Audiotrack,
+                    title = stringResource(R.string.settings_opus_title),
+                    subtitle = stringResource(R.string.settings_opus_subtitle),
+                    checked = preferences.opusCodecEnabled,
+                    onCheckedChange = onSetOpusCodecEnabled,
+                    testTag = "toggle_opus_codec"
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 SettingToggleRow(

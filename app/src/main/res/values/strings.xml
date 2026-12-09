@@ -24,4 +24,9 @@
     <string name="rnnoise_chip_off">RNNoise Off</string>
     <string name="settings_rnnoise_title">RNNoise Neural Noise Suppression</string>
     <string name="settings_rnnoise_subtitle">Suppresses background traffic, fan &amp; keyboard noise in real time via 48 kHz GRU DSP</string>
+    <string name="settings_opus_title">Opus Wideband Audio Codec</string>
+    <string name="settings_opus_subtitle">Adaptive 32–64 kbps Opus voice with DTX silence compression &amp; FEC packet recovery</string>
+    <string name="opus_chip_32k">Opus 32k</string>
+    <string name="opus_chip_64k">Opus 64k</string>
+    <string name="opus_chip_off">Opus Off</string>
 </resources>

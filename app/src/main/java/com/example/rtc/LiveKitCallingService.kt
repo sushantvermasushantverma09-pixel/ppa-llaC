@@ -45,9 +45,12 @@ data class LiveKitCallingState(
     val speakerphoneOn: Boolean = true,
     val aiNoiseCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
+    val opusCodecEnabled: Boolean = true,
     val opusBitrateBps: Int = 64_000,
     val opusDtxEnabled: Boolean = true,
     val rnnoiseTelemetry: RnnoiseTelemetry = RnnoiseTelemetry(),
+    val callStatusText: String = "Calling...",
+    val participantNames: List<String> = listOf("You"),
     val lastError: String? = null
 )
 
@@ -60,9 +63,13 @@ class LiveKitCallingService(context: Context) {
     private val rnnoiseProcessor = RnnoiseAudioProcessor()
 
     private var room: Room? = null
+    private var audioHandler: AudioSwitchHandler? = null
     private var eventsJob: Job? = null
     private var telemetryJob: Job? = null
     private var activeRoomCode: String? = null
+    private var hadRemoteParticipant: Boolean = false
+    private var currentOpusEnabled: Boolean = true
+    private var currentLowData: Boolean = false
 
     private val _state = MutableStateFlow(LiveKitCallingState())
     val state: StateFlow<LiveKitCallingState> = _state.asStateFlow()
@@ -100,6 +107,7 @@ class LiveKitCallingService(context: Context) {
         hasCameraPermission: Boolean,
         aiNoiseCancellation: Boolean,
         autoGainControl: Boolean,
+        opusCodec: Boolean = true,
         lowData: Boolean
     ): Result<Unit> {
         val status = refreshConfigStatus()
@@ -123,7 +131,10 @@ class LiveKitCallingService(context: Context) {
 
         return try {
             rnnoiseProcessor.setEnabled(aiNoiseCancellation)
-            val targetOpusBitrate = if (lowData) 32_000 else 64_000
+            currentOpusEnabled = opusCodec
+            currentLowData = lowData
+            hadRemoteParticipant = false
+            val opusProfile = resolveOpusProfile(opusCodec, lowData)
             _state.update {
                 it.copy(
                     configStatus = status,
@@ -134,39 +145,40 @@ class LiveKitCallingService(context: Context) {
                     speakerphoneOn = true,
                     aiNoiseCancellation = aiNoiseCancellation,
                     autoGainControl = autoGainControl,
-                    opusBitrateBps = targetOpusBitrate,
-                    opusDtxEnabled = true,
+                    opusCodecEnabled = opusProfile.enabled,
+                    opusBitrateBps = opusProfile.bitrateBps,
+                    opusDtxEnabled = opusProfile.dtx,
+                    callStatusText = "Calling...",
+                    participantNames = listOf("You"),
                     lastError = null
                 )
             }
 
             configureAudioRouting(speakerOn = true)
 
-            val audioHandler = AudioSwitchHandler(appContext).apply {
-                audioMode = AudioManager.MODE_IN_COMMUNICATION
-            }
-
-            // WebRTC + SFU + Opus (32-64 kbps) + DTX + AGC + Echo/Noise Suppression
             val audioCaptureDefaults = LocalAudioTrackOptions(
                 noiseSuppression = aiNoiseCancellation,
                 echoCancellation = true,
                 autoGainControl = autoGainControl,
                 highPassFilter = true,
-                typingNoiseDetection = aiNoiseCancellation
-            )
-            val audioPublishDefaults = AudioTrackPublishDefaults(
-                audioBitrate = targetOpusBitrate,
-                dtx = true
+                typingNoiseDetection = true
             )
             val roomOptions = RoomOptions(
                 adaptiveStream = true,
                 dynacast = true,
                 audioTrackCaptureDefaults = audioCaptureDefaults,
-                audioTrackPublishDefaults = audioPublishDefaults
+                audioTrackPublishDefaults = AudioTrackPublishDefaults(
+                    audioBitrate = opusProfile.bitrateBps,
+                    dtx = opusProfile.dtx
+                )
             )
+            val switchHandler = AudioSwitchHandler(appContext).apply {
+                audioMode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            audioHandler = switchHandler
             val overrides = LiveKitOverrides(
                 audioOptions = AudioOptions(
-                    audioHandler = audioHandler,
+                    audioHandler = switchHandler,
                     audioProcessorOptions = AudioProcessorOptions(
                         capturePostProcessor = rnnoiseProcessor,
                         capturePostBypass = false
@@ -211,10 +223,13 @@ class LiveKitCallingService(context: Context) {
             }
 
             syncTracksFromRoom(lkRoom)
+            val remoteCount = lkRoom.remoteParticipants.size.coerceAtMost(3)
+            if (remoteCount > 0) hadRemoteParticipant = true
             _state.update {
                 it.copy(
                     isConnecting = false,
                     isConnected = true,
+                    callStatusText = if (remoteCount == 0) "Ringing..." else "Connected (${remoteCount + 1}/4)",
                     lastError = null
                 )
             }
@@ -264,10 +279,27 @@ class LiveKitCallingService(context: Context) {
     }
 
     fun updateLowData(lowData: Boolean) {
+        currentLowData = lowData
+        val opusProfile = resolveOpusProfile(currentOpusEnabled, lowData)
         _state.update {
             it.copy(
                 currentNetworkQuality = if (lowData) NetworkQuality.LOW_DATA else NetworkQuality.GOOD,
-                opusBitrateBps = if (lowData) 32_000 else 64_000
+                opusCodecEnabled = opusProfile.enabled,
+                opusBitrateBps = opusProfile.bitrateBps,
+                opusDtxEnabled = opusProfile.dtx
+            )
+        }
+    }
+
+    fun updateOpusCodec(opusEnabled: Boolean, lowData: Boolean) {
+        currentOpusEnabled = opusEnabled
+        currentLowData = lowData
+        val opusProfile = resolveOpusProfile(opusEnabled, lowData)
+        _state.update {
+            it.copy(
+                opusCodecEnabled = opusProfile.enabled,
+                opusBitrateBps = opusProfile.bitrateBps,
+                opusDtxEnabled = opusProfile.dtx
             )
         }
     }
@@ -300,7 +332,7 @@ class LiveKitCallingService(context: Context) {
                         echoCancellation = true,
                         autoGainControl = autoGainControl,
                         highPassFilter = true,
-                        typingNoiseDetection = aiNoiseCancellation
+                        typingNoiseDetection = true
                     )
                 )
                 newAudioTrack.enabled = !currentlyMuted
@@ -321,17 +353,26 @@ class LiveKitCallingService(context: Context) {
             runCatching { activeRoom.disconnect() }
             runCatching { activeRoom.release() }
         }
+        runCatching { audioHandler?.stop() }
+        audioHandler = null
+        hadRemoteParticipant = false
         runCatching {
             audioManager.mode = AudioManager.MODE_NORMAL
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
         }
         rnnoiseProcessor.release()
+        val opusProfile = resolveOpusProfile(currentOpusEnabled, currentLowData)
         _state.update {
             LiveKitCallingState(
                 configStatus = LiveKitConfig.fromBuildConfig(),
                 aiNoiseCancellation = rnnoiseProcessor.isEnabled(),
-                rnnoiseTelemetry = rnnoiseProcessor.telemetry.value
+                opusCodecEnabled = opusProfile.enabled,
+                opusBitrateBps = opusProfile.bitrateBps,
+                opusDtxEnabled = opusProfile.dtx,
+                rnnoiseTelemetry = rnnoiseProcessor.telemetry.value,
+                callStatusText = "Call Ended",
+                participantNames = listOf("You")
             )
         }
     }
@@ -348,12 +389,45 @@ class LiveKitCallingService(context: Context) {
     private fun handleRoomEvent(event: RoomEvent) {
         val activeRoom = room ?: return
         when (event) {
+            is RoomEvent.Connected -> {
+                syncTracksFromRoom(activeRoom)
+                val remoteCount = activeRoom.remoteParticipants.size.coerceAtMost(3)
+                if (remoteCount > 0) hadRemoteParticipant = true
+                _state.update {
+                    it.copy(
+                        isConnecting = false,
+                        isConnected = true,
+                        callStatusText = if (remoteCount == 0) "Ringing..." else "Connected (${remoteCount + 1}/4)"
+                    )
+                }
+            }
+            is RoomEvent.ParticipantConnected -> {
+                if (activeRoom.remoteParticipants.size <= 3) {
+                    hadRemoteParticipant = true
+                    val remoteCount = activeRoom.remoteParticipants.size
+                    _state.update {
+                        it.copy(callStatusText = "Connected (${remoteCount + 1}/4)")
+                    }
+                    syncTracksFromRoom(activeRoom)
+                }
+            }
+            is RoomEvent.ParticipantDisconnected -> {
+                syncTracksFromRoom(activeRoom)
+                val remaining = activeRoom.remoteParticipants.size.coerceAtMost(3)
+                _state.update {
+                    it.copy(
+                        callStatusText = when {
+                            remaining > 0 -> "Connected (${remaining + 1}/4)"
+                            hadRemoteParticipant -> "Call Ended"
+                            else -> "Ringing..."
+                        }
+                    )
+                }
+            }
             is RoomEvent.TrackSubscribed,
             is RoomEvent.TrackUnsubscribed,
             is RoomEvent.TrackPublished,
-            is RoomEvent.TrackUnpublished,
-            is RoomEvent.ParticipantConnected,
-            is RoomEvent.ParticipantDisconnected -> {
+            is RoomEvent.TrackUnpublished -> {
                 syncTracksFromRoom(activeRoom)
             }
             is RoomEvent.ConnectionQualityChanged -> {
@@ -375,7 +449,9 @@ class LiveKitCallingService(context: Context) {
                         isConnected = false,
                         localVideoTrack = null,
                         remoteVideoTracks = emptyMap(),
-                        connectedPeerUids = emptySet()
+                        connectedPeerUids = emptySet(),
+                        callStatusText = "Call Ended",
+                        participantNames = listOf("You")
                     )
                 }
             }
@@ -390,9 +466,12 @@ class LiveKitCallingService(context: Context) {
 
         val remotes = mutableMapOf<String, VideoTrack>()
         val peerIds = mutableSetOf<String>()
+        val names = mutableListOf("You")
 
-        activeRoom.remoteParticipants.values.forEach { participant ->
+        activeRoom.remoteParticipants.values.take(3).forEach { participant ->
             val uid = participant.identity?.value
+            val display = participant.name?.takeIf { it.isNotBlank() } ?: uid ?: "Caller"
+            names.add(display)
             if (!uid.isNullOrBlank()) {
                 peerIds.add(uid)
                 val remoteTrack = participant
@@ -408,7 +487,8 @@ class LiveKitCallingService(context: Context) {
             it.copy(
                 localVideoTrack = localTrack,
                 remoteVideoTracks = remotes,
-                connectedPeerUids = peerIds
+                connectedPeerUids = peerIds,
+                participantNames = names
             )
         }
     }

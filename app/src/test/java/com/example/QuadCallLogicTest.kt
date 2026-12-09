@@ -12,6 +12,8 @@ import com.example.rtc.LiveKitAccessTokenGenerator
 import com.example.rtc.LiveKitConfig
 import com.example.rtc.LiveKitConfigStatus
 import com.example.rtc.RnnoiseAudioProcessor
+import com.example.rtc.prioritizeOpusInSdp
+import com.example.rtc.resolveOpusProfile
 import com.example.util.PhoneNumberHelper
 import com.example.util.QrCodeHelper
 import com.example.util.WhatsAppInviteHelper
@@ -151,6 +153,54 @@ class QuadCallLogicTest {
         assertTrue(defaults.autoGainControl)
         val disabled = defaults.copy(autoGainControl = false)
         assertFalse(disabled.autoGainControl)
+    }
+
+    @Test
+    fun `app preferences enables opusCodecEnabled by default and supports toggling`() {
+        val defaults = AppPreferences()
+        assertTrue(defaults.opusCodecEnabled)
+        val disabled = defaults.copy(opusCodecEnabled = false)
+        assertFalse(disabled.opusCodecEnabled)
+    }
+
+    @Test
+    fun `resolveOpusProfile adjusts bitrate and FEC for normal low data and disabled modes`() {
+        val normal = resolveOpusProfile(opusEnabled = true, lowData = false)
+        assertTrue(normal.enabled)
+        assertEquals(64_000, normal.bitrateBps)
+        assertTrue(normal.dtx)
+        assertTrue(normal.red)
+        assertTrue(normal.useInBandFec)
+        assertEquals(10, normal.minptimeMs)
+
+        val lowData = resolveOpusProfile(opusEnabled = true, lowData = true)
+        assertTrue(lowData.enabled)
+        assertEquals(32_000, lowData.bitrateBps)
+        assertTrue(lowData.dtx)
+
+        val disabled = resolveOpusProfile(opusEnabled = false, lowData = false)
+        assertFalse(disabled.enabled)
+        assertFalse(disabled.dtx)
+        assertFalse(disabled.red)
+        assertFalse(disabled.useInBandFec)
+        assertEquals(20, disabled.minptimeMs)
+    }
+
+    @Test
+    fun `prioritizeOpusInSdp moves opus payload type first and preserves SDP when disabled`() {
+        val sampleSdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0 111 103\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n"
+
+        val prioritized = prioritizeOpusInSdp(sampleSdp, opusEnabled = true, lowData = false)
+        assertTrue(prioritized.contains("m=audio 9 UDP/TLS/RTP/SAVPF 111 0 103"))
+        assertTrue(prioritized.contains("useinbandfec=1"))
+        assertTrue(prioritized.contains("usedtx=1"))
+        assertTrue(prioritized.contains("maxaveragebitrate=64000"))
+
+        val lowDataSdp = prioritizeOpusInSdp(sampleSdp, opusEnabled = true, lowData = true)
+        assertTrue(lowDataSdp.contains("maxaveragebitrate=32000"))
+
+        val untouched = prioritizeOpusInSdp(sampleSdp, opusEnabled = false, lowData = false)
+        assertEquals(sampleSdp, untouched)
     }
 
     @Test

@@ -23,6 +23,7 @@ class UserPreferencesRepository(context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AI_NOISE_CANCELLATION = booleanPreferencesKey("ai_noise_cancellation")
         val AUTO_GAIN_CONTROL = booleanPreferencesKey("auto_gain_control")
+        val OPUS_CODEC_ENABLED = booleanPreferencesKey("opus_codec_enabled")
         val SPATIAL_AUDIO = booleanPreferencesKey("spatial_audio")
         val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
         val HIGH_VOLUME_RINGTONE = booleanPreferencesKey("high_volume_ringtone_override")
@@ -34,6 +35,7 @@ class UserPreferencesRepository(context: Context) {
             themeMode = ThemeMode.fromString(prefs[Keys.THEME_MODE]),
             aiNoiseCancellation = prefs[Keys.AI_NOISE_CANCELLATION] ?: true,
             autoGainControl = prefs[Keys.AUTO_GAIN_CONTROL] ?: true,
+            opusCodecEnabled = prefs[Keys.OPUS_CODEC_ENABLED] ?: true,
             spatialAudio = prefs[Keys.SPATIAL_AUDIO] ?: true,
             lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false,
             highVolumeRingtoneOverride = prefs[Keys.HIGH_VOLUME_RINGTONE] ?: true,
@@ -51,6 +53,10 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setAutoGainControl(enabled: Boolean) {
         dataStore.edit { it[Keys.AUTO_GAIN_CONTROL] = enabled }
+    }
+
+    suspend fun setOpusCodecEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.OPUS_CODEC_ENABLED] = enabled }
     }
 
     suspend fun setSpatialAudio(enabled: Boolean) {

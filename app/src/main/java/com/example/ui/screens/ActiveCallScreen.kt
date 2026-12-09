@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.DataSaverOn
@@ -80,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.R
@@ -124,6 +127,7 @@ fun ActiveCallScreen(
     onToggleLowData: () -> Unit,
     onToggleAiNoise: () -> Unit,
     onToggleAutoGainControl: () -> Unit,
+    onToggleOpusCodec: () -> Unit,
     onToggleSpatialAudio: () -> Unit,
     onRingContact: (ContactEntry) -> Unit,
     onLeaveCall: () -> Unit,
@@ -193,10 +197,41 @@ fun ActiveCallScreen(
         }
     val contacts = (savedContacts + syncedOnQuadCall).distinctBy { it.contactUid }
 
+    val effectiveNetworkQuality = if (liveKitState.isActive) {
+        liveKitState.currentNetworkQuality
+    } else {
+        rtcState.currentNetworkQuality
+    }
+    val effectiveSpeakerphoneOn = if (liveKitState.isActive) {
+        liveKitState.speakerphoneOn
+    } else {
+        rtcState.speakerphoneOn
+    }
+    val effectiveConnectedPeers = if (liveKitState.isActive) {
+        liveKitState.connectedPeerUids
+    } else {
+        rtcState.connectedPeerUids
+    }
+
+    val localDoc = participants.firstOrNull { it.uid == currentUserId }
+    val firestoreRemotes = participants.filter { it.uid != currentUserId }.take(3)
+    val firestoreRemoteUids = firestoreRemotes.map { it.uid }.toSet()
+    val extraLiveKitPeerUids = (liveKitState.connectedPeerUids + liveKitState.remoteVideoTracks.keys)
+        .filter { it.isNotBlank() && it != currentUserId && it !in firestoreRemoteUids }
+        .distinct()
+        .take((3 - firestoreRemotes.size).coerceAtLeast(0))
+    val occupiedCount = (1 + firestoreRemotes.size + extraLiveKitPeerUids.size).coerceIn(1, 4)
+    val callStatusLabel = when {
+        occupiedCount > 1 -> "$occupiedCount active in call"
+        liveKitState.isConnected -> "Connected • Invite up to 3"
+        liveKitState.isConnecting -> "Connecting..."
+        else -> "Waiting for peers..."
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF060B16))
+            .background(Color(0xFF0B141A))
             .safeDrawingPadding()
             .padding(12.dp)
             .focusable()
@@ -248,6 +283,12 @@ fun ActiveCallScreen(
                         color = Color(0xFF94A3B8)
                     )
                 }
+                Text(
+                    text = callStatusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFF00E5C3),
+                    modifier = Modifier.testTag("call_status_text")
+                )
             }
 
             Surface(
@@ -255,28 +296,12 @@ fun ActiveCallScreen(
                 color = Color(0xFF132238)
             ) {
                 Text(
-                    text = "${participants.size.coerceAtLeast(1)}/4 MAX",
+                    text = "$occupiedCount/4 MAX",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color(0xFF00E5C3),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
-        }
-
-        val effectiveNetworkQuality = if (liveKitState.isActive) {
-            liveKitState.currentNetworkQuality
-        } else {
-            rtcState.currentNetworkQuality
-        }
-        val effectiveSpeakerphoneOn = if (liveKitState.isActive) {
-            liveKitState.speakerphoneOn
-        } else {
-            rtcState.speakerphoneOn
-        }
-        val effectiveConnectedPeers = if (liveKitState.isActive) {
-            liveKitState.connectedPeerUids
-        } else {
-            rtcState.connectedPeerUids
         }
 
         // Telemetry & Privacy Lock Strip (Screen Sharing Disabled!)
@@ -347,6 +372,29 @@ fun ActiveCallScreen(
                     .testTag("call_agc_chip")
             )
             AssistChip(
+                onClick = onToggleOpusCodec,
+                label = {
+                    val opusLabel = when {
+                        !preferences.opusCodecEnabled -> stringResource(R.string.opus_chip_off)
+                        preferences.lowDataMode || (liveKitState.isActive && liveKitState.opusBitrateBps <= 32_000) ->
+                            stringResource(R.string.opus_chip_32k)
+                        else -> stringResource(R.string.opus_chip_64k)
+                    }
+                    Text(opusLabel, color = Color.White)
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Audiotrack,
+                        contentDescription = null,
+                        tint = if (preferences.opusCodecEnabled) Color(0xFF00E5C3) else Color(0xFF94A3B8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("call_opus_chip")
+            )
+            AssistChip(
                 onClick = { showSpatialPanel = !showSpatialPanel },
                 label = {
                     Text(
@@ -403,102 +451,151 @@ fun ActiveCallScreen(
         ) {
             val slots = buildList {
                 // Local user always first
-                val localDoc = participants.firstOrNull { it.uid == currentUserId }
                 add(
                     ParticipantTileModel(
                         uid = currentUserId,
                         name = (localDoc?.displayName ?: "You") + " (You)",
                         isMuted = callState.localMuted,
-                        videoTrack = if (!liveKitState.isActive && callState.localVideoEnabled) rtcState.localVideoTrack else null,
-                        liveKitVideoTrack = if (liveKitState.isActive && callState.localVideoEnabled) liveKitState.localVideoTrack else null,
+                        videoTrack = if (!liveKitState.isActive && (callState.localVideoEnabled || rtcState.localVideoTrack != null)) rtcState.localVideoTrack else null,
+                        liveKitVideoTrack = if (liveKitState.isActive && (callState.localVideoEnabled || liveKitState.localVideoTrack != null)) liveKitState.localVideoTrack else null,
                         seatLabel = "SEAT 1 • -45° L",
                         isConnected = true
                     )
                 )
-                // Remote participants up to 3
-                val remotes = participants.filter { it.uid != currentUserId }.take(3)
+                // Remote participants up to 3 (Firestore + LiveKit fallback)
                 val seatLabels = listOf("SEAT 2 • -15° CL", "SEAT 3 • +15° CR", "SEAT 4 • +45° R")
-                remotes.forEachIndexed { idx, p ->
+                firestoreRemotes.forEachIndexed { idx, p ->
+                    val hasRemoteVideo = p.videoEnabled ||
+                        (if (liveKitState.isActive) liveKitState.remoteVideoTracks[p.uid] != null else rtcState.remoteVideoTracks[p.uid] != null)
                     add(
                         ParticipantTileModel(
                             uid = p.uid,
                             name = p.displayName,
                             isMuted = p.audioMuted,
-                            videoTrack = if (!liveKitState.isActive && p.videoEnabled) rtcState.remoteVideoTracks[p.uid] else null,
-                            liveKitVideoTrack = if (liveKitState.isActive && p.videoEnabled) liveKitState.remoteVideoTracks[p.uid] else null,
+                            videoTrack = if (!liveKitState.isActive && hasRemoteVideo) rtcState.remoteVideoTracks[p.uid] else null,
+                            liveKitVideoTrack = if (liveKitState.isActive && hasRemoteVideo) liveKitState.remoteVideoTracks[p.uid] else null,
                             seatLabel = seatLabels.getOrElse(idx) { "SEAT" },
-                            isConnected = p.uid in effectiveConnectedPeers
+                            isConnected = p.uid in effectiveConnectedPeers || liveKitState.remoteVideoTracks.containsKey(p.uid)
+                        )
+                    )
+                }
+                extraLiveKitPeerUids.forEachIndexed { idx, peerUid ->
+                    add(
+                        ParticipantTileModel(
+                            uid = peerUid,
+                            name = "Peer ${peerUid.takeLast(4)}",
+                            isMuted = false,
+                            videoTrack = null,
+                            liveKitVideoTrack = if (liveKitState.isActive) liveKitState.remoteVideoTracks[peerUid] else null,
+                            seatLabel = seatLabels.getOrElse(firestoreRemotes.size + idx) { "SEAT" },
+                            isConnected = true
                         )
                     )
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val hasAnyVideo = slots.any { it.videoTrack != null || it.liveKitVideoTrack != null }
+            if (slots.size <= 1 && !hasAnyVideo) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    ParticipantSlotCard(
-                        model = slots.getOrNull(0),
-                        eglBase = eglBase,
-                        onInitLiveKitRenderer = onInitLiveKitRenderer,
-                        isLocal = true,
-                        onEmptyInvite = { showQrSheet = true },
+                    Surface(
+                        onClick = { showInviteFriendSheet = true },
+                        shape = CircleShape,
+                        color = Color(0xFF202C33),
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                    )
-                    ParticipantSlotCard(
-                        model = slots.getOrNull(1),
-                        eglBase = eglBase,
-                        onInitLiveKitRenderer = onInitLiveKitRenderer,
-                        isLocal = false,
-                        onEmptyInvite = { showQrSheet = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
+                            .size(110.dp)
+                            .testTag("call_solo_invite_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonAdd,
+                                contentDescription = "Invite friends",
+                                tint = Color(0xFF00E5C3),
+                                modifier = Modifier.size(44.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = callStatusLabel,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ParticipantSlotCard(
-                        model = slots.getOrNull(2),
-                        eglBase = eglBase,
-                        onInitLiveKitRenderer = onInitLiveKitRenderer,
-                        isLocal = false,
-                        onEmptyInvite = { showQrSheet = true },
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxSize()
-                    )
-                    ParticipantSlotCard(
-                        model = slots.getOrNull(3),
-                        eglBase = eglBase,
-                        onInitLiveKitRenderer = onInitLiveKitRenderer,
-                        isLocal = false,
-                        onEmptyInvite = { showQrSheet = true },
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ParticipantSlotCard(
+                            model = slots.getOrNull(0),
+                            eglBase = eglBase,
+                            onInitLiveKitRenderer = onInitLiveKitRenderer,
+                            isLocal = true,
+                            onEmptyInvite = { showQrSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        )
+                        ParticipantSlotCard(
+                            model = slots.getOrNull(1),
+                            eglBase = eglBase,
+                            onInitLiveKitRenderer = onInitLiveKitRenderer,
+                            isLocal = false,
+                            onEmptyInvite = { showQrSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        )
+                    }
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxSize()
-                    )
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ParticipantSlotCard(
+                            model = slots.getOrNull(2),
+                            eglBase = eglBase,
+                            onInitLiveKitRenderer = onInitLiveKitRenderer,
+                            isLocal = false,
+                            onEmptyInvite = { showQrSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        )
+                        ParticipantSlotCard(
+                            model = slots.getOrNull(3),
+                            eglBase = eglBase,
+                            onInitLiveKitRenderer = onInitLiveKitRenderer,
+                            isLocal = false,
+                            onEmptyInvite = { showQrSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                        )
+                    }
                 }
             }
         }
 
         // Bottom Call Controls Bar
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF0F1A2E),
-            modifier = Modifier.fillMaxWidth()
+            shape = RoundedCornerShape(26.dp),
+            color = Color(0xFF1F2C34),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
             Row(
                 modifier = Modifier

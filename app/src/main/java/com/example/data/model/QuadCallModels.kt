@@ -81,6 +81,7 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val aiNoiseCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
+    val opusCodecEnabled: Boolean = true,
     val spatialAudio: Boolean = true,
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,

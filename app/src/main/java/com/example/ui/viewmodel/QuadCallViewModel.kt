@@ -299,6 +299,14 @@ class QuadCallViewModel(
         }
     }
 
+    fun setOpusCodecEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setOpusCodecEnabled(enabled)
+            liveKitCallingService.updateOpusCodec(enabled, preferences.value.lowDataMode)
+            rtcEngine.updateOpusCodec(enabled)
+        }
+    }
+
     fun setSpatialAudio(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepository.setSpatialAudio(enabled)
@@ -312,6 +320,7 @@ class QuadCallViewModel(
             prefsRepository.setLowDataMode(enabled)
             rtcEngine.updateAdaptiveAndLowData(enabled)
             liveKitCallingService.updateLowData(enabled)
+            liveKitCallingService.updateOpusCodec(preferences.value.opusCodecEnabled, enabled)
             activeRoomCode?.let { code ->
                 syncLocalParticipantDoc(code)
             }
@@ -760,6 +769,7 @@ class QuadCallViewModel(
                             hasCameraPermission = hasCameraPermission,
                             aiNoiseCancellation = prefs.aiNoiseCancellation,
                             autoGainControl = prefs.autoGainControl,
+                            opusCodec = prefs.opusCodecEnabled,
                             lowData = prefs.lowDataMode
                         )
                         if (connectResult.isFailure && activeRoomCode == roomCode && !rtcEngine.state.value.isInitialized) {
@@ -771,6 +781,7 @@ class QuadCallViewModel(
                                 hasCameraPermission = hasCameraPermission,
                                 aiNoiseCancellation = prefs.aiNoiseCancellation,
                                 autoGainControl = prefs.autoGainControl,
+                                opusCodec = prefs.opusCodecEnabled,
                                 spatialAudio = prefs.spatialAudio,
                                 lowData = prefs.lowDataMode
                             )
@@ -791,6 +802,7 @@ class QuadCallViewModel(
                         hasCameraPermission = hasCameraPermission,
                         aiNoiseCancellation = prefs.aiNoiseCancellation,
                         autoGainControl = prefs.autoGainControl,
+                        opusCodec = prefs.opusCodecEnabled,
                         spatialAudio = prefs.spatialAudio,
                         lowData = prefs.lowDataMode
                     )

@@ -685,6 +685,7 @@ private fun AuthenticatedQuadCallApp(
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
                                 onSetAutoGainControl = { viewModel.setAutoGainControl(it) },
+                                onSetOpusCodecEnabled = { viewModel.setOpusCodecEnabled(it) },
                                 onSetSpatialAudio = { viewModel.setSpatialAudio(it) },
                                 onSetLowDataMode = { viewModel.setLowDataMode(it) },
                                 onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
@@ -728,6 +729,7 @@ private fun AuthenticatedQuadCallApp(
                                 onToggleLowData = { viewModel.setLowDataMode(!preferences.lowDataMode) },
                                 onToggleAiNoise = { viewModel.setAiNoiseCancellation(!preferences.aiNoiseCancellation) },
                                 onToggleAutoGainControl = { viewModel.setAutoGainControl(!preferences.autoGainControl) },
+                                onToggleOpusCodec = { viewModel.setOpusCodecEnabled(!preferences.opusCodecEnabled) },
                                 onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
                                 onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
                                 onLeaveCall = {

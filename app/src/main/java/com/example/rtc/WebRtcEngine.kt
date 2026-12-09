@@ -46,6 +46,7 @@ data class RtcEngineState(
     val isFrontCamera: Boolean = true,
     val aiNoiseCancellationActive: Boolean = true,
     val autoGainControlActive: Boolean = true,
+    val opusCodecActive: Boolean = true,
     val spatialAudioActive: Boolean = true
 )
 
@@ -77,6 +78,7 @@ class WebRtcEngine(
     private var isAudioMuted: Boolean = false
     private var isVideoEnabled: Boolean = false
     private var lowDataMode: Boolean = false
+    private var opusCodecEnabled: Boolean = true
 
     private val _state = MutableStateFlow(RtcEngineState())
     val state: StateFlow<RtcEngineState> = _state.asStateFlow()
@@ -89,11 +91,15 @@ class WebRtcEngine(
         hasCameraPermission: Boolean,
         aiNoiseCancellation: Boolean,
         autoGainControl: Boolean = true,
+        opusCodec: Boolean = true,
         spatialAudio: Boolean,
         lowData: Boolean
     ) {
         val existingFactory = peerConnectionFactory
         if (existingFactory != null) {
+            opusCodecEnabled = opusCodec
+            lowDataMode = lowData
+            val updatedQuality = evaluateAdaptiveNetworkQuality(lowData)
             if (hasMicPermission && localAudioTrack == null) {
                 setupLocalAudio(existingFactory, aiNoiseCancellation, autoGainControl)
                 localAudioTrack?.let { track ->
@@ -110,12 +116,21 @@ class WebRtcEngine(
                     }
                 }
             }
+            peerConnections.values.forEach { applyBitrateToPeer(it, updatedQuality) }
+            _state.update {
+                it.copy(
+                    opusCodecActive = opusCodec,
+                    currentNetworkQuality = updatedQuality,
+                    estimatedBitrateKbps = updatedQuality.targetBitrateBps / 1000
+                )
+            }
             updateAudioMuted(isAudioMuted)
             updateVideoEnabled(enableVideo && hasCameraPermission)
             return
         }
         localUid = localUserId
         lowDataMode = lowData
+        opusCodecEnabled = opusCodec
         isVideoEnabled = enableVideo && hasCameraPermission
 
         configureAudioRouting(speakerOn = true)
@@ -160,6 +175,7 @@ class WebRtcEngine(
                 speakerphoneOn = true,
                 aiNoiseCancellationActive = aiNoiseCancellation,
                 autoGainControlActive = autoGainControl,
+                opusCodecActive = opusCodec,
                 spatialAudioActive = spatialAudio
             )
         }
@@ -340,11 +356,13 @@ class WebRtcEngine(
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return
+                val rewrittenSdp = prioritizeOpusInSdp(desc.description, opusCodecEnabled, lowDataMode)
+                val updatedDesc = SessionDescription(desc.type, rewrittenSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        onSignalToSend(remoteUid, SignalType.OFFER, desc.description, null, null)
+                        onSignalToSend(remoteUid, SignalType.OFFER, updatedDesc.description, null, null)
                     }
-                }, desc)
+                }, updatedDesc)
             }
         }, constraints)
     }
@@ -369,11 +387,13 @@ class WebRtcEngine(
                         pc.createAnswer(object : SimpleSdpObserver() {
                             override fun onCreateSuccess(desc: SessionDescription?) {
                                 if (desc == null) return
+                                val rewrittenSdp = prioritizeOpusInSdp(desc.description, opusCodecEnabled, lowDataMode)
+                                val updatedDesc = SessionDescription(desc.type, rewrittenSdp)
                                 pc.setLocalDescription(object : SimpleSdpObserver() {
                                     override fun onSetSuccess() {
-                                        onSignalToSend(fromUid, SignalType.ANSWER, desc.description, null, null)
+                                        onSignalToSend(fromUid, SignalType.ANSWER, updatedDesc.description, null, null)
                                     }
-                                }, desc)
+                                }, updatedDesc)
                             }
                         }, constraints)
                     }
@@ -480,6 +500,19 @@ class WebRtcEngine(
         recreateLocalAudioTrack(_state.value.aiNoiseCancellationActive, enabled)
     }
 
+    @Synchronized
+    fun updateOpusCodec(enabled: Boolean) {
+        opusCodecEnabled = enabled
+        _state.update { it.copy(opusCodecActive = enabled) }
+        val quality = _state.value.currentNetworkQuality
+        peerConnections.forEach { (peerId, pc) ->
+            applyBitrateToPeer(pc, quality)
+            if (localUid < peerId && pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                createAndSendOffer(peerId, pc)
+            }
+        }
+    }
+
     private fun recreateLocalAudioTrack(aiNoiseCancellation: Boolean, autoGainControl: Boolean) {
         val factory = peerConnectionFactory ?: return
         if (localAudioTrack == null) return
@@ -511,24 +544,21 @@ class WebRtcEngine(
 
     private fun applyBitrateToPeer(pc: PeerConnection, quality: NetworkQuality) {
         runCatching {
-            val targetAudioBitrate = if (quality == NetworkQuality.LOW_DATA) 32_000 else 64_000
             pc.senders.forEach { sender ->
-                when (sender.track()?.kind()) {
-                    "video" -> {
-                        val params = sender.parameters
-                        params.encodings.forEach { enc ->
-                            enc.maxBitrateBps = quality.targetBitrateBps
-                            enc.maxFramerate = quality.maxFps
-                        }
-                        sender.parameters = params
+                if (sender.track()?.kind() == "video") {
+                    val params = sender.parameters
+                    params.encodings.forEach { enc ->
+                        enc.maxBitrateBps = quality.targetBitrateBps
+                        enc.maxFramerate = quality.maxFps
                     }
-                    "audio" -> {
-                        val params = sender.parameters
-                        params.encodings.forEach { enc ->
-                            enc.maxBitrateBps = targetAudioBitrate
-                        }
-                        sender.parameters = params
+                    sender.parameters = params
+                } else if (sender.track()?.kind() == "audio") {
+                    val opusProfile = resolveOpusProfile(opusCodecEnabled, lowDataMode)
+                    val params = sender.parameters
+                    params.encodings.forEach { enc ->
+                        enc.maxBitrateBps = if (opusProfile.enabled) opusProfile.bitrateBps else null
                     }
+                    sender.parameters = params
                 }
             }
         }
