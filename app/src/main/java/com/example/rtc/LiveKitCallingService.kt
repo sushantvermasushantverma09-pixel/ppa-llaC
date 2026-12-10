@@ -51,6 +51,7 @@ data class LiveKitCallingState(
     val rnnoiseTelemetry: RnnoiseTelemetry = RnnoiseTelemetry(),
     val callStatusText: String = "Calling...",
     val participantNames: List<String> = listOf("You"),
+    val speakingParticipantUids: Set<String> = emptySet(),
     val lastError: String? = null
 )
 
@@ -442,6 +443,10 @@ class LiveKitCallingService(context: Context) {
                     _state.update { it.copy(currentNetworkQuality = mapped) }
                 }
             }
+            is RoomEvent.ActiveSpeakersChanged -> {
+                val speakerIds = event.speakers.mapNotNull { it.identity?.value }.toSet()
+                _state.update { it.copy(speakingParticipantUids = speakerIds) }
+            }
             is RoomEvent.Disconnected -> {
                 _state.update {
                     it.copy(
@@ -450,6 +455,7 @@ class LiveKitCallingService(context: Context) {
                         localVideoTrack = null,
                         remoteVideoTracks = emptyMap(),
                         connectedPeerUids = emptySet(),
+                        speakingParticipantUids = emptySet(),
                         callStatusText = "Call Ended",
                         participantNames = listOf("You")
                     )

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Groups
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -507,6 +510,51 @@ private fun AuthenticatedQuadCallApp(
                     .fillMaxHeight()
             ) {
                 if (!isInActiveCall) {
+                    val activeRoom = activeCallState.room
+                    if (activeRoom != null) {
+                        Surface(
+                            onClick = { navController.navigate(ActiveCallRoute(activeRoom.roomCode)) },
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("minimized_call_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = "Return to active call",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Tap to return to call • ${activeRoom.roomName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.leaveActiveCall() },
+                                    modifier = Modifier.testTag("minimized_call_hangup_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CallEnd,
+                                        contentDescription = "End ongoing call",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
                     IncomingCallBanner(
                         invite = incomingInvite,
                         highVolumeActive = preferences.highVolumeRingtoneOverride,
@@ -732,6 +780,7 @@ private fun AuthenticatedQuadCallApp(
                                 onToggleOpusCodec = { viewModel.setOpusCodecEnabled(!preferences.opusCodecEnabled) },
                                 onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
                                 onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
+                                onMinimize = { navController.popBackStack() },
                                 onLeaveCall = {
                                     viewModel.leaveActiveCall()
                                     navController.popBackStack()
