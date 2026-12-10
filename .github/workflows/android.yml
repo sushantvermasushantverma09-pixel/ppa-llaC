@@ -47,10 +47,56 @@ jobs:
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ ! -f app/google-services.json ] && [ -f google-services.json ]; then
             cp google-services.json app/google-services.json
-          fi
-          if [ ! -f app/google-services.json ]; then
-            echo "ERROR: app/google-services.json is missing! Re-upload app/google-services.json to GitHub or add GOOGLE_SERVICES_JSON in GitHub Secrets."
-            exit 1
+          elif [ ! -f app/google-services.json ]; then
+            cat << 'EOF' > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "667948710429",
+              "project_id": "gen-lang-client-0057434562",
+              "storage_bucket": "gen-lang-client-0057434562.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:667948710429:android:5248a9feba160e880d24f4",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.quadcall.kxmzpw"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "667948710429-t1qqukhmn7nsl6isqg2kalo9f2ncatk8.apps.googleusercontent.com",
+                    "client_type": 1,
+                    "android_info": {
+                      "package_name": "com.aistudio.quadcall.kxmzpw",
+                      "certificate_hash": "015845c972c7c73ef5884b3a42623af2ecf3a048"
+                    }
+                  },
+                  {
+                    "client_id": "667948710429-e6uf4elqtk7aairu19oadgvqubk4kio3.apps.googleusercontent.com",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyBt0Vp8We4KLPzCUn1tm24DOA7dmhXeiPY"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": [
+                      {
+                        "client_id": "667948710429-e6uf4elqtk7aairu19oadgvqubk4kio3.apps.googleusercontent.com",
+                        "client_type": 3
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
           fi
           rm -f .env
           [ -n "${LIVEKIT_API_KEY:-}" ] && printf 'LIVEKIT_API_KEY=%s\n' "$LIVEKIT_API_KEY" >> .env
