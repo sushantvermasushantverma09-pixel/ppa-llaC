@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NoPhotography
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
@@ -90,13 +89,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.model.AppPreferences
-import com.example.data.model.CallMode
 import com.example.data.model.ContactEntry
 import com.example.data.model.SyncedContactItem
 import com.example.data.model.UiState
 import com.example.rtc.LiveKitCallingState
 import com.example.rtc.RtcEngineState
-import com.example.ui.components.QrInviteCard
 import com.example.ui.components.SpatialAudioStage
 import com.example.ui.viewmodel.ActiveCallUiState
 import io.livekit.android.renderer.SurfaceViewRenderer as LiveKitSurfaceViewRenderer
@@ -190,7 +187,6 @@ fun ActiveCallScreen(
         onMinimize()
     }
 
-    var showQrSheet by remember { mutableStateOf(false) }
     var showInviteFriendSheet by remember { mutableStateOf(false) }
     var showSpatialPanel by remember { mutableStateOf(false) }
 
@@ -524,7 +520,7 @@ fun ActiveCallScreen(
                         isSpeaking = solo?.isSpeaking == true
                     )
                     Text(
-                        text = room?.roomName ?: "Room #$roomCode",
+                        text = room?.roomName?.takeIf { it.isNotBlank() } ?: "QuadCall",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold
@@ -542,7 +538,7 @@ fun ActiveCallScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Add up to 3 callers • #$roomCode",
+                            text = "Add up to 3 callers",
                             color = Color.White
                         )
                     }
@@ -632,21 +628,8 @@ fun ActiveCallScreen(
         }
     }
 
-    if (showQrSheet) {
-        ModalBottomSheet(onDismissRequest = { showQrSheet = false }) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                QrInviteCard(
-                    roomCode = roomCode,
-                    roomName = room?.roomName ?: "QuadCall Room",
-                    callMode = room?.parsedCallMode ?: CallMode.VIDEO,
-                    onCopied = { onCopiedToast("Copied room code $roomCode") }
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-            }
-        }
-    }
-
     if (showInviteFriendSheet) {
+        val remainingSlots = (4 - occupiedCount).coerceAtLeast(0)
         ModalBottomSheet(onDismissRequest = { showInviteFriendSheet = false }) {
             Column(
                 modifier = Modifier
@@ -660,29 +643,19 @@ fun ActiveCallScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Add Caller (Max 4)",
+                        text = "Add Participant (Max 4)",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    OutlinedButton(
-                        onClick = {
-                            showInviteFriendSheet = false
-                            showQrSheet = true
-                        },
-                        modifier = Modifier.testTag("call_qr_invite_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = "QR Invite",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("QR Invite")
-                    }
+                    Text(
+                        text = "$remainingSlots left",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 if (contacts.isEmpty()) {
                     Text(
-                        text = "Add friends on the Home tab using their 6-digit Dial Code, or share the QR invite code.",
+                        text = "Sync your phonebook contacts in the Chats tab to ring QuadCall friends into this call.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -700,10 +673,10 @@ fun ActiveCallScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(friend.displayName, style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            "Dial Code ${friend.dialCode}",
+                                            "QuadCall • Tap to ring",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -713,6 +686,7 @@ fun ActiveCallScreen(
                                             onRingContact(friend)
                                             showInviteFriendSheet = false
                                         },
+                                        enabled = occupiedCount < 4,
                                         modifier = Modifier.height(48.dp)
                                     ) {
                                         Icon(

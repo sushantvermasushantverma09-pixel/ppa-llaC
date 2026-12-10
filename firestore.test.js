@@ -348,3 +348,43 @@ test("Phone hash lookup supports exact get only, blocks list scraping, and isola
   );
 });
 
+test("Chat messages isolate 1:1 conversations to participants and validate sender identity", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const chatId = `${ALICE_UID}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").set({
+      chatId,
+      senderUid: ALICE_UID,
+      recipientUid: BOB_UID,
+      participantUids: [ALICE_UID, BOB_UID],
+      text: "Hey Bob, jumping on QuadCall now!",
+      createdAt: past,
+    })
+  );
+
+  // Filtered participant list succeeds for Bob, fails unfiltered or for Eve
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages")
+      .where("participantUids", "array-contains", BOB_UID)
+      .get()
+  );
+  await assertFails(
+    eveDb.collection("chats").doc(chatId).collection("messages")
+      .where("participantUids", "array-contains", EVE_UID)
+      .get()
+  );
+  await assertFails(
+    eveDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").get()
+  );
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_1").update({
+      text: "Tampered",
+    })
+  );
+});
+
+

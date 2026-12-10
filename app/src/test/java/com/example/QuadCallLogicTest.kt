@@ -92,6 +92,22 @@ class QuadCallLogicTest {
     }
 
     @Test
+    fun `whatsapp app invite message includes inviter name and in-app link without room code`() {
+        val msg = WhatsAppInviteHelper.buildAppInviteMessage("Riya")
+        assertTrue(msg.contains("Riya"))
+        assertTrue(msg.contains("https://quadcall.app/invite"))
+        assertFalse(msg.contains("Room Code"))
+    }
+
+    @Test
+    fun `chatIdForPair is symmetric regardless of participant order`() {
+        assertEquals(
+            QuadCallRepository.chatIdForPair("uid_bob", "uid_alice"),
+            QuadCallRepository.chatIdForPair("uid_alice", "uid_bob")
+        )
+    }
+
+    @Test
     fun `livekit config rejects placeholders and non-wss urls while redacting secrets`() {
         val placeholderStatus = LiveKitConfig.validate(
             "wss://your-project.livekit.cloud",

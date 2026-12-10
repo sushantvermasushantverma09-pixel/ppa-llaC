@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,17 +22,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.Dialpad
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Dialpad
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -41,8 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -60,11 +55,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -81,6 +77,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
+import com.example.data.model.CallMode
 import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.service.CallNotificationService
@@ -89,10 +86,10 @@ import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOut
 import com.example.ui.components.IncomingCallBanner
 import com.example.ui.screens.ActiveCallScreen
-import com.example.ui.screens.ContactsSyncScreen
+import com.example.ui.screens.CallHistoryScreen
+import com.example.ui.screens.ChatThreadScreen
+import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.DialerKeypadScreen
-import com.example.ui.screens.HomeDashboardScreen
-import com.example.ui.screens.QrInviteScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.QuadCallTheme
 import com.example.ui.viewmodel.QuadCallViewModel
@@ -107,19 +104,24 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable
-data object HomeRoute
-
-@Serializable
-data object ContactsRoute
+data object ChatsRoute
 
 @Serializable
 data object KeypadRoute
 
 @Serializable
-data object QrRoute
+data object SettingsRoute
 
 @Serializable
-data object SettingsRoute
+data object CallHistoryRoute
+
+@Serializable
+data class ChatThreadRoute(
+    val peerUid: String,
+    val peerName: String,
+    val peerDialCode: String = "",
+    val peerPhone: String = ""
+)
 
 @Serializable
 data class ActiveCallRoute(val roomCode: String)
@@ -310,16 +312,36 @@ private fun AuthenticatedQuadCallApp(
         }
     )
 
-    val notificationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {}
+    val startupPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val contactsGranted = results[Manifest.permission.READ_CONTACTS]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED)
+        viewModel.syncPhonebookContacts(contactsGranted)
+    }
 
     LaunchedEffect(currentUserId) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val hasContacts = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasContacts) {
+            viewModel.syncPhonebookContacts(granted = true)
+        }
+
+        val toRequest = buildList {
+            if (!hasContacts) add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (toRequest.isNotEmpty()) {
+            startupPermissionLauncher.launch(toRequest.toTypedArray())
         }
     }
 
@@ -330,9 +352,7 @@ private fun AuthenticatedQuadCallApp(
     val syncedContactsState by viewModel.syncedContacts.collectAsStateWithLifecycle()
     val isSyncingPhonebook by viewModel.isSyncingPhonebook.collectAsStateWithLifecycle()
     val contactsSearchQuery by viewModel.contactsSearchQuery.collectAsStateWithLifecycle()
-    val contactsFilter by viewModel.contactsFilter.collectAsStateWithLifecycle()
-    val pendingWhatsAppInvite by viewModel.pendingWhatsAppInvite.collectAsStateWithLifecycle()
-    val activeRoomsState by viewModel.activeRooms.collectAsStateWithLifecycle()
+    val callHistoryState by viewModel.callHistory.collectAsStateWithLifecycle()
     val incomingInvite by viewModel.incomingInvite.collectAsStateWithLifecycle()
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
@@ -343,6 +363,8 @@ private fun AuthenticatedQuadCallApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isInActiveCall = currentDestination?.hasRoute<ActiveCallRoute>() == true
+    val isInChatThread = currentDestination?.hasRoute<ChatThreadRoute>() == true
+    val showBottomBar = !isInActiveCall && !isInChatThread
 
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collectLatest { message ->
@@ -381,21 +403,15 @@ private fun AuthenticatedQuadCallApp(
         }
     }
 
+    // Exact 4-tab order: 1) Chats, 2) Keypad, 3) Settings, 4) Call History
     val destinations = remember {
         listOf(
             TopLevelDestination(
-                route = HomeRoute,
-                labelRes = R.string.nav_rooms,
-                selectedIcon = Icons.Rounded.Groups,
-                unselectedIcon = Icons.Outlined.Groups,
-                testTag = "nav_rooms"
-            ),
-            TopLevelDestination(
-                route = ContactsRoute,
-                labelRes = R.string.nav_contacts,
-                selectedIcon = Icons.Rounded.Contacts,
-                unselectedIcon = Icons.Outlined.Contacts,
-                testTag = "nav_contacts"
+                route = ChatsRoute,
+                labelRes = R.string.nav_chats,
+                selectedIcon = Icons.AutoMirrored.Rounded.Chat,
+                unselectedIcon = Icons.AutoMirrored.Outlined.Chat,
+                testTag = "nav_chats"
             ),
             TopLevelDestination(
                 route = KeypadRoute,
@@ -405,38 +421,34 @@ private fun AuthenticatedQuadCallApp(
                 testTag = "nav_keypad"
             ),
             TopLevelDestination(
-                route = QrRoute,
-                labelRes = R.string.nav_qr,
-                selectedIcon = Icons.Rounded.QrCode2,
-                unselectedIcon = Icons.Outlined.QrCode2,
-                testTag = "nav_qr"
-            ),
-            TopLevelDestination(
                 route = SettingsRoute,
                 labelRes = R.string.nav_settings,
                 selectedIcon = Icons.Rounded.Settings,
                 unselectedIcon = Icons.Outlined.Settings,
                 testTag = "nav_settings"
+            ),
+            TopLevelDestination(
+                route = CallHistoryRoute,
+                labelRes = R.string.nav_call_history,
+                selectedIcon = Icons.Rounded.History,
+                unselectedIcon = Icons.Outlined.History,
+                testTag = "nav_call_history"
             )
         )
     }
-
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val useNavigationRail = screenWidthDp >= 600
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (!isInActiveCall && !useNavigationRail) {
+            if (showBottomBar) {
                 NavigationBar {
                     destinations.forEach { dest ->
                         val selected = when (dest.route) {
-                            is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
-                            is ContactsRoute -> currentDestination?.hasRoute<ContactsRoute>() == true
+                            is ChatsRoute -> currentDestination?.hasRoute<ChatsRoute>() == true
                             is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
-                            is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
                             is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                            is CallHistoryRoute -> currentDestination?.hasRoute<CallHistoryRoute>() == true
                             else -> false
                         }
                         NavigationBarItem(
@@ -456,7 +468,16 @@ private fun AuthenticatedQuadCallApp(
                                     contentDescription = stringResource(dest.labelRes)
                                 )
                             },
-                            label = { Text(stringResource(dest.labelRes)) },
+                            label = {
+                                Text(
+                                    text = stringResource(dest.labelRes),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            alwaysShowLabel = true,
                             modifier = Modifier.testTag(dest.testTag)
                         )
                     }
@@ -464,332 +485,261 @@ private fun AuthenticatedQuadCallApp(
             }
         }
     ) { innerPadding ->
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (!isInActiveCall && useNavigationRail) {
-                NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                    destinations.forEach { dest ->
-                        val selected = when (dest.route) {
-                            is HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
-                            is ContactsRoute -> currentDestination?.hasRoute<ContactsRoute>() == true
-                            is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
-                            is QrRoute -> currentDestination?.hasRoute<QrRoute>() == true
-                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
-                            else -> false
-                        }
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(dest.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                    contentDescription = stringResource(dest.labelRes)
-                                )
-                            },
-                            label = { Text(stringResource(dest.labelRes)) },
-                            modifier = Modifier.testTag(dest.testTag)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                if (!isInActiveCall) {
-                    val activeRoom = activeCallState.room
-                    if (activeRoom != null) {
-                        Surface(
-                            onClick = { navController.navigate(ActiveCallRoute(activeRoom.roomCode)) },
-                            color = MaterialTheme.colorScheme.primaryContainer,
+            if (!isInActiveCall) {
+                val activeRoom = activeCallState.room
+                if (activeRoom != null) {
+                    Surface(
+                        onClick = { navController.navigate(ActiveCallRoute(activeRoom.roomCode)) },
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("minimized_call_banner")
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("minimized_call_banner")
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Call,
-                                        contentDescription = "Return to active call",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = "Tap to return to call • ${activeRoom.roomName}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { viewModel.leaveActiveCall() },
-                                    modifier = Modifier.testTag("minimized_call_hangup_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CallEnd,
-                                        contentDescription = "End ongoing call",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Call,
+                                    contentDescription = "Return to active call",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Tap to return to call • ${activeRoom.roomName}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.leaveActiveCall() },
+                                modifier = Modifier.testTag("minimized_call_hangup_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = "End ongoing call",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
-                    IncomingCallBanner(
-                        invite = incomingInvite,
-                        highVolumeActive = preferences.highVolumeRingtoneOverride,
-                        onAnswer = { invite -> viewModel.answerIncomingInvite(invite) },
-                        onDecline = { invite -> viewModel.declineIncomingInvite(invite) }
-                    )
                 }
+                IncomingCallBanner(
+                    invite = incomingInvite,
+                    highVolumeActive = preferences.highVolumeRingtoneOverride,
+                    onAnswer = { invite -> viewModel.answerIncomingInvite(invite) },
+                    onDecline = { invite -> viewModel.declineIncomingInvite(invite) }
+                )
+            }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = ChatsRoute,
+                    modifier = if (isInActiveCall) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
+                            .widthIn(max = 760.dp)
+                            .fillMaxSize()
+                    }
                 ) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = HomeRoute,
-                        modifier = if (isInActiveCall) {
-                            Modifier.fillMaxSize()
-                        } else {
-                            Modifier
-                                .widthIn(max = 760.dp)
-                                .fillMaxSize()
-                        }
-                    ) {
-                        composable<HomeRoute> {
-                            val syncedList = (syncedContactsState as? UiState.Success)?.data.orEmpty()
-                            HomeDashboardScreen(
-                                userProfileState = userProfileState,
-                                contactsState = contactsState,
-                                activeRoomsState = activeRoomsState,
-                                preferences = preferences,
-                                hasContactsPermission = hasContactsPermission,
-                                onQuadCallSyncedCount = syncedList.count { it.isOnQuadCall },
-                                invitableContactsCount = syncedList.count { !it.isOnQuadCall },
-                                onToggleTheme = { viewModel.toggleThemeLightDark() },
-                                onOpenContactsSync = {
-                                    navController.navigate(ContactsRoute) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                onCreateRoom = { roomName, mode ->
-                                    viewModel.createAndEnterRoom(roomName, mode) { code ->
-                                        navController.navigate(ActiveCallRoute(code))
-                                    }
-                                },
-                                onJoinRoom = { code ->
-                                    viewModel.joinRoomByCode(code) { joinedCode ->
-                                        navController.navigate(ActiveCallRoute(joinedCode))
-                                    }
-                                },
-                                onDialFriendCode = { dialCode, mode ->
-                                    viewModel.dialFriendByCode(dialCode, mode) { code ->
-                                        navController.navigate(ActiveCallRoute(code))
-                                    }
-                                },
-                                onAddContact = { dialCode, slot ->
-                                    viewModel.addContactByDialCode(dialCode, slot)
-                                },
-                                onRemoveContact = { contactId ->
-                                    viewModel.removeContact(contactId)
-                                },
-                                onTestIncomingAlert = {
-                                    viewModel.triggerTestIncomingAlert()
-                                },
-                                onCopiedToast = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
-                        }
-
-                        composable<ContactsRoute> {
-                            ContactsSyncScreen(
-                                userProfileState = userProfileState,
-                                hasContactsPermission = hasContactsPermission,
-                                syncedContactsState = syncedContactsState,
-                                isSyncing = isSyncingPhonebook,
-                                searchQuery = contactsSearchQuery,
-                                selectedFilter = contactsFilter,
-                                pendingWhatsAppInvite = pendingWhatsAppInvite,
-                                onContactsPermissionResult = { granted ->
-                                    viewModel.syncPhonebookContacts(granted)
-                                },
-                                onRefreshSync = {
-                                    viewModel.syncPhonebookContacts()
-                                },
-                                onSearchQueryChange = { q ->
-                                    viewModel.updateContactsSearchQuery(q)
-                                },
-                                onFilterChange = { filter ->
-                                    viewModel.updateContactsFilter(filter)
-                                },
-                                onLinkPhoneNumber = { raw ->
-                                    viewModel.linkMyPhoneNumber(raw)
-                                },
-                                onCallContact = { item, mode ->
-                                    val code = item.matchedUser?.dialCode
-                                    if (!code.isNullOrBlank()) {
-                                        viewModel.dialFriendByCode(code, mode) { roomCode ->
-                                            navController.navigate(ActiveCallRoute(roomCode))
-                                        }
-                                    }
-                                },
-                                onSaveToSpeedDial = { item ->
-                                    viewModel.saveSyncedContact(item)
-                                },
-                                onOpenWhatsAppInvite = { contact, mode ->
-                                    viewModel.openWhatsAppInviteForContact(contact, mode)
-                                },
-                                onInviteModeChange = { mode ->
-                                    viewModel.updatePendingWhatsAppInviteMode(mode)
-                                },
-                                onSendWhatsAppInvite = { shareQr ->
-                                    viewModel.sendWhatsAppInvite(context, shareQr)
-                                },
-                                onJoinInvitedRoom = {
-                                    viewModel.joinPendingInviteRoom { code ->
-                                        navController.navigate(ActiveCallRoute(code))
-                                    }
-                                },
-                                onDismissInvite = {
-                                    viewModel.dismissWhatsAppInvite()
-                                }
-                            )
-                        }
-
-                        composable<KeypadRoute> {
-                            DialerKeypadScreen(
-                                contactsState = contactsState,
-                                onJoinRoomCode = { code ->
-                                    viewModel.joinRoomByCode(code) { joinedCode ->
-                                        navController.navigate(ActiveCallRoute(joinedCode))
-                                    }
-                                },
-                                onDialFriendCode = { dialCode, mode ->
-                                    viewModel.dialFriendByCode(dialCode, mode) { code ->
-                                        navController.navigate(ActiveCallRoute(code))
-                                    }
-                                },
-                                onToggleMuteShortcut = {
-                                    viewModel.toggleLocalMute()
-                                }
-                            )
-                        }
-
-                        composable<QrRoute> {
-                            QrInviteScreen(
-                                activeRoomsState = activeRoomsState,
-                                onRoomScanned = { scannedCode ->
-                                    viewModel.joinRoomByCode(scannedCode) { joinedCode ->
-                                        navController.navigate(ActiveCallRoute(joinedCode))
-                                    }
-                                },
-                                onCreateInstantQrRoom = { mode ->
-                                    viewModel.createAndEnterRoom("QR Invite Room", mode) { code ->
-                                        navController.navigate(ActiveCallRoute(code))
-                                    }
-                                },
-                                onCopiedToast = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
-                        }
-
-                        composable<SettingsRoute> {
-                            val profile = (userProfileState as? UiState.Success)?.data
-                            SettingsScreen(
-                                preferences = preferences,
-                                userEmail = userEmail,
-                                linkedPhoneNumber = profile?.phoneNumber,
-                                liveKitConfigStatus = liveKitState.configStatus,
-                                onSetThemeMode = { viewModel.setThemeMode(it) },
-                                onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
-                                onSetAutoGainControl = { viewModel.setAutoGainControl(it) },
-                                onSetOpusCodecEnabled = { viewModel.setOpusCodecEnabled(it) },
-                                onSetSpatialAudio = { viewModel.setSpatialAudio(it) },
-                                onSetLowDataMode = { viewModel.setLowDataMode(it) },
-                                onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
-                                onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
-                                onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
-                                onLinkPhoneNumber = { raw -> viewModel.linkMyPhoneNumber(raw) },
-                                onSignOut = {
-                                    signOut(
-                                        credentialManager = credentialManager,
-                                        scope = scope,
-                                        onBeforeSignOut = {
-                                            viewModel.leaveActiveCall()
-                                        }
+                    composable<ChatsRoute> {
+                        ChatsScreen(
+                            userProfileState = userProfileState,
+                            savedContactsState = contactsState,
+                            hasContactsPermission = hasContactsPermission,
+                            syncedContactsState = syncedContactsState,
+                            isSyncing = isSyncingPhonebook,
+                            searchQuery = contactsSearchQuery,
+                            onContactsPermissionResult = { granted ->
+                                viewModel.syncPhonebookContacts(granted)
+                            },
+                            onRefreshSync = {
+                                viewModel.syncPhonebookContacts()
+                            },
+                            onSearchQueryChange = { q ->
+                                viewModel.updateContactsSearchQuery(q)
+                            },
+                            onLinkPhoneNumber = { raw ->
+                                viewModel.linkMyPhoneNumber(raw)
+                            },
+                            onOpenChat = { peerUid, peerName, peerDialCode, peerPhone ->
+                                navController.navigate(
+                                    ChatThreadRoute(
+                                        peerUid = peerUid,
+                                        peerName = peerName,
+                                        peerDialCode = peerDialCode,
+                                        peerPhone = peerPhone
                                     )
-                                }
-                            )
-                        }
+                                )
+                            },
+                            onInviteOnWhatsApp = { contact ->
+                                viewModel.inviteContactOnWhatsApp(context, contact)
+                            }
+                        )
+                    }
 
-                        composable<ActiveCallRoute> { backStackEntry ->
-                            val route = backStackEntry.toRoute<ActiveCallRoute>()
-                            ActiveCallScreen(
-                                roomCode = route.roomCode,
-                                currentUserId = currentUserId,
-                                callState = activeCallState,
-                                rtcState = rtcState,
-                                liveKitState = liveKitState,
-                                eglBase = viewModel.rtcEngine.eglBase,
-                                onInitLiveKitRenderer = { renderer ->
-                                    viewModel.liveKitCallingService.initVideoRenderer(renderer)
-                                },
-                                preferences = preferences,
-                                contactsState = contactsState,
-                                syncedContactsState = syncedContactsState,
-                                onAttachRoom = { hasMic, hasCam ->
-                                    viewModel.attachToCallRoom(route.roomCode, hasMic, hasCam)
-                                },
-                                onToggleMute = { viewModel.toggleLocalMute() },
-                                onToggleVideo = { hasCam -> viewModel.toggleLocalVideo(hasCam) },
-                                onSwitchCamera = { viewModel.switchCamera() },
-                                onToggleSpeaker = { viewModel.toggleSpeakerphone() },
-                                onToggleLowData = { viewModel.setLowDataMode(!preferences.lowDataMode) },
-                                onToggleAiNoise = { viewModel.setAiNoiseCancellation(!preferences.aiNoiseCancellation) },
-                                onToggleAutoGainControl = { viewModel.setAutoGainControl(!preferences.autoGainControl) },
-                                onToggleOpusCodec = { viewModel.setOpusCodecEnabled(!preferences.opusCodecEnabled) },
-                                onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
-                                onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
-                                onMinimize = { navController.popBackStack() },
-                                onLeaveCall = {
-                                    viewModel.leaveActiveCall()
-                                    navController.popBackStack()
-                                },
-                                onCopiedToast = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
+                    composable<ChatThreadRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<ChatThreadRoute>()
+                        val messagesFlow = remember(route.peerUid) {
+                            viewModel.observeChatMessages(route.peerUid)
                         }
+                        val messagesState by messagesFlow.collectAsStateWithLifecycle(
+                            initialValue = UiState.Loading
+                        )
+                        ChatThreadScreen(
+                            currentUserId = currentUserId,
+                            peerName = route.peerName,
+                            peerPhone = route.peerPhone,
+                            messagesState = messagesState,
+                            onBack = { navController.popBackStack() },
+                            onVoiceCall = {
+                                viewModel.startDirectCall(
+                                    calleeUid = route.peerUid,
+                                    calleeName = route.peerName,
+                                    callMode = CallMode.VOICE
+                                ) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onVideoCall = {
+                                viewModel.startDirectCall(
+                                    calleeUid = route.peerUid,
+                                    calleeName = route.peerName,
+                                    callMode = CallMode.VIDEO
+                                ) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onSendMessage = { text ->
+                                viewModel.sendChatMessage(route.peerUid, text)
+                            }
+                        )
+                    }
+
+                    composable<KeypadRoute> {
+                        DialerKeypadScreen(
+                            contactsState = contactsState,
+                            onDialInput = { input, mode ->
+                                viewModel.dialFromKeypad(input, mode) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onToggleMuteShortcut = {
+                                viewModel.toggleLocalMute()
+                            }
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        val profile = (userProfileState as? UiState.Success)?.data
+                        SettingsScreen(
+                            preferences = preferences,
+                            userEmail = userEmail,
+                            linkedPhoneNumber = profile?.phoneNumber,
+                            liveKitConfigStatus = liveKitState.configStatus,
+                            onSetThemeMode = { viewModel.setThemeMode(it) },
+                            onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
+                            onSetAutoGainControl = { viewModel.setAutoGainControl(it) },
+                            onSetOpusCodecEnabled = { viewModel.setOpusCodecEnabled(it) },
+                            onSetSpatialAudio = { viewModel.setSpatialAudio(it) },
+                            onSetLowDataMode = { viewModel.setLowDataMode(it) },
+                            onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
+                            onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
+                            onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
+                            onLinkPhoneNumber = { raw -> viewModel.linkMyPhoneNumber(raw) },
+                            onSignOut = {
+                                signOut(
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onBeforeSignOut = {
+                                        viewModel.leaveActiveCall()
+                                    }
+                                )
+                            }
+                        )
+                    }
+
+                    composable<CallHistoryRoute> {
+                        CallHistoryScreen(
+                            historyState = callHistoryState,
+                            onCallbackPeer = { peerUid, peerName, mode ->
+                                viewModel.startDirectCall(
+                                    calleeUid = peerUid,
+                                    calleeName = peerName,
+                                    callMode = mode
+                                ) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    composable<ActiveCallRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<ActiveCallRoute>()
+                        ActiveCallScreen(
+                            roomCode = route.roomCode,
+                            currentUserId = currentUserId,
+                            callState = activeCallState,
+                            rtcState = rtcState,
+                            liveKitState = liveKitState,
+                            eglBase = viewModel.rtcEngine.eglBase,
+                            onInitLiveKitRenderer = { renderer ->
+                                viewModel.liveKitCallingService.initVideoRenderer(renderer)
+                            },
+                            preferences = preferences,
+                            contactsState = contactsState,
+                            syncedContactsState = syncedContactsState,
+                            onAttachRoom = { hasMic, hasCam ->
+                                viewModel.attachToCallRoom(route.roomCode, hasMic, hasCam)
+                            },
+                            onToggleMute = { viewModel.toggleLocalMute() },
+                            onToggleVideo = { hasCam -> viewModel.toggleLocalVideo(hasCam) },
+                            onSwitchCamera = { viewModel.switchCamera() },
+                            onToggleSpeaker = { viewModel.toggleSpeakerphone() },
+                            onToggleLowData = { viewModel.setLowDataMode(!preferences.lowDataMode) },
+                            onToggleAiNoise = { viewModel.setAiNoiseCancellation(!preferences.aiNoiseCancellation) },
+                            onToggleAutoGainControl = { viewModel.setAutoGainControl(!preferences.autoGainControl) },
+                            onToggleOpusCodec = { viewModel.setOpusCodecEnabled(!preferences.opusCodecEnabled) },
+                            onToggleSpatialAudio = { viewModel.setSpatialAudio(!preferences.spatialAudio) },
+                            onRingContact = { friend -> viewModel.ringContactInActiveRoom(friend) },
+                            onMinimize = { navController.popBackStack() },
+                            onLeaveCall = {
+                                viewModel.leaveActiveCall()
+                                navController.popBackStack()
+                            },
+                            onCopiedToast = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
+                        )
                     }
                 }
             }

@@ -79,7 +79,7 @@ fun DialerKeypad(
             },
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Code Display Pill
+        // Number / Code Display Pill
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -91,8 +91,13 @@ fun DialerKeypad(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val formattedDisplay = when {
+                    codeValue.isEmpty() -> "Enter number or 6-digit code"
+                    codeValue.length <= 6 -> codeValue.chunked(3).joinToString(" ")
+                    else -> codeValue
+                }
                 Text(
-                    text = if (codeValue.isEmpty()) "Enter 6-digit code" else codeValue.chunked(3).joinToString(" "),
+                    text = formattedDisplay,
                     style = if (codeValue.isEmpty()) {
                         MaterialTheme.typography.titleMedium.copy(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -100,7 +105,7 @@ fun DialerKeypad(
                     } else {
                         MaterialTheme.typography.headlineMedium.copy(
                             fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
-                            letterSpacing = 2.sp,
+                            letterSpacing = 1.5.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     },

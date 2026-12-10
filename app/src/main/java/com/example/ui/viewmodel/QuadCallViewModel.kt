@@ -9,9 +9,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
+import com.example.data.model.CallHistoryDirection
+import com.example.data.model.CallHistoryItem
 import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
 import com.example.data.model.CallRoom
+import com.example.data.model.ChatMessage
 import com.example.data.model.ContactEntry
 import com.example.data.model.ContactsFilter
 import com.example.data.model.InviteStatus
@@ -137,11 +140,70 @@ class QuadCallViewModel(
     private val _pendingWhatsAppInvite = MutableStateFlow<PendingWhatsAppInvite?>(null)
     val pendingWhatsAppInvite: StateFlow<PendingWhatsAppInvite?> = _pendingWhatsAppInvite.asStateFlow()
 
+    val callHistory: StateFlow<UiState<List<CallHistoryItem>>> = combine(
+        repository.observeCallHistory(currentUserId),
+        contacts,
+        _syncedContacts
+    ) { invites, savedState, syncedState ->
+        val savedNames = (savedState as? UiState.Success)?.data
+            ?.associate { it.contactUid to it.displayName }
+            .orEmpty()
+        val syncedNames = (syncedState as? UiState.Success)?.data
+            ?.mapNotNull { item ->
+                item.matchedUser?.ownerUid?.let { uid -> uid to item.phonebook.displayName }
+            }
+            ?.toMap()
+            .orEmpty()
+
+        val items = invites.map { invite ->
+            val isOutgoing = invite.callerUid == currentUserId
+            val peerUid = if (isOutgoing) invite.calleeUid else invite.callerUid
+            val status = invite.parsedStatus
+            val direction = when {
+                isOutgoing -> CallHistoryDirection.OUTGOING
+                status == InviteStatus.ACCEPTED -> CallHistoryDirection.INCOMING
+                else -> CallHistoryDirection.MISSED
+            }
+            val peerName = if (isOutgoing) {
+                invite.calleeName?.takeIf { it.isNotBlank() }
+                    ?: syncedNames[peerUid]
+                    ?: savedNames[peerUid]
+                    ?: invite.roomName.substringAfter("& ", missingDelimiterValue = "").takeIf { it.isNotBlank() }
+                    ?: "QuadCall Contact"
+            } else {
+                invite.callerName.takeIf { it.isNotBlank() }
+                    ?: syncedNames[peerUid]
+                    ?: savedNames[peerUid]
+                    ?: "QuadCall Caller"
+            }
+            val ts = invite.createdAt ?: invite.updatedAt
+            val millis = if (ts != null) {
+                ts.seconds * 1000L + (ts.nanoseconds / 1_000_000L)
+            } else {
+                System.currentTimeMillis()
+            }
+            CallHistoryItem(
+                id = invite.id,
+                peerUid = peerUid,
+                peerName = peerName,
+                direction = direction,
+                callMode = invite.parsedCallMode,
+                timestampMillis = millis,
+                roomId = invite.roomId,
+                inviteStatus = status
+            )
+        }
+        UiState.Success(items) as UiState<List<CallHistoryItem>>
+    }
+        .catchFirestore("observeCallHistory")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
     private var activeRoomCode: String? = null
     private var roomObserverJob: Job? = null
     private var signalObserverJob: Job? = null
     private val participantObserverJobs = mutableMapOf<String, Job>()
     private val participantMap = mutableMapOf<String, RoomParticipant>()
+    private val activeOutgoingInviteIds = mutableListOf<String>()
 
     val rtcEngine: WebRtcEngine = WebRtcEngine(appContext) { toUid, type, payload, sdpMid, sdpMLineIndex ->
         if (liveKitCallingService.state.value.isActive) return@WebRtcEngine
@@ -591,6 +653,109 @@ class QuadCallViewModel(
         }
     }
 
+    fun inviteContactOnWhatsApp(context: Context, contact: PhonebookContact) {
+        val launched = WhatsAppInviteHelper.inviteContactToAppOnWhatsApp(
+            context = context,
+            phoneE164 = contact.normalizedE164,
+            inviterName = currentDisplayName()
+        )
+        if (!launched) {
+            _toastEvents.tryEmit("Unable to open WhatsApp or share sheet")
+        }
+    }
+
+    fun observeChatMessages(peerUid: String): kotlinx.coroutines.flow.Flow<UiState<List<ChatMessage>>> {
+        return repository.observeChatMessages(currentUserId, peerUid)
+            .map<List<ChatMessage>, UiState<List<ChatMessage>>> { UiState.Success(it) }
+            .catchFirestore("observeChatMessages")
+    }
+
+    fun sendChatMessage(peerUid: String, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repository.sendChatMessage(peerUid, text).onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Unable to send message")
+            }
+        }
+    }
+
+    fun startDirectCall(
+        calleeUid: String,
+        calleeName: String,
+        callMode: CallMode,
+        onRoomReady: (String) -> Unit
+    ) {
+        if (calleeUid.isBlank() || calleeUid == currentUserId) {
+            _toastEvents.tryEmit("Cannot ring your own account")
+            return
+        }
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val cleanPeerName = calleeName.trim().ifBlank { "Friend" }.take(32)
+            repository.createCallRoom(
+                roomName = cleanPeerName,
+                callMode = callMode,
+                lowDataMode = prefs.lowDataMode,
+                noiseCancellationEnabled = prefs.aiNoiseCancellation,
+                spatialAudioEnabled = prefs.spatialAudio,
+                displayName = currentDisplayName()
+            ).onSuccess { room ->
+                repository.sendCallInvite(
+                    calleeUid = calleeUid,
+                    callerName = currentDisplayName(),
+                    roomCode = room.roomCode,
+                    roomName = cleanPeerName,
+                    callMode = callMode,
+                    calleeName = cleanPeerName
+                ).onSuccess { inviteId ->
+                    activeOutgoingInviteIds.add(inviteId)
+                }
+                _toastEvents.tryEmit("Calling $cleanPeerName...")
+                onRoomReady(room.roomCode)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Call failed")
+            }
+        }
+    }
+
+    fun dialFromKeypad(
+        rawDigits: String,
+        callMode: CallMode,
+        onRoomReady: (String) -> Unit
+    ) {
+        val cleaned = rawDigits.trim()
+        val digitsOnly = cleaned.filter { it.isDigit() }
+        if (digitsOnly.isEmpty()) {
+            _toastEvents.tryEmit("Enter a 6-digit QuadCall code or phone number")
+            return
+        }
+
+        if (digitsOnly.length == 1) {
+            val slot = digitsOnly.toLongOrNull()
+            val match = (contacts.value as? UiState.Success)?.data
+                ?.firstOrNull { it.speedDialSlot == slot }
+            if (match != null) {
+                startDirectCall(match.contactUid, match.displayName, callMode, onRoomReady)
+                return
+            }
+        }
+
+        if (digitsOnly.length == 6 && !cleaned.startsWith("+")) {
+            dialFriendByCode(digitsOnly, callMode, onRoomReady)
+            return
+        }
+
+        viewModelScope.launch {
+            val iso = PhoneNumberHelper.resolveDefaultCountryIso(appContext)
+            val phoneMatch = repository.lookupByPhoneNumber(cleaned, iso).getOrNull()
+            if (phoneMatch == null) {
+                _toastEvents.tryEmit("No QuadCall account found for $cleaned")
+                return@launch
+            }
+            startDirectCall(phoneMatch.ownerUid, phoneMatch.displayName, callMode, onRoomReady)
+        }
+    }
+
     fun dialFriendByCode(dialCode: String, callMode: CallMode, onRoomReady: (String) -> Unit) {
         viewModelScope.launch {
             val lookup = repository.lookupByDialCode(dialCode)
@@ -603,27 +768,7 @@ class QuadCallViewModel(
                 _toastEvents.tryEmit("Cannot dial your own code")
                 return@launch
             }
-            val prefs = preferences.value
-            repository.createCallRoom(
-                roomName = "${currentDisplayName()} & ${target.displayName}",
-                callMode = callMode,
-                lowDataMode = prefs.lowDataMode,
-                noiseCancellationEnabled = prefs.aiNoiseCancellation,
-                spatialAudioEnabled = prefs.spatialAudio,
-                displayName = currentDisplayName()
-            ).onSuccess { room ->
-                repository.sendCallInvite(
-                    calleeUid = target.ownerUid,
-                    callerName = currentDisplayName(),
-                    roomCode = room.roomCode,
-                    roomName = room.roomName,
-                    callMode = callMode
-                )
-                _toastEvents.tryEmit("Ringing ${target.displayName}...")
-                onRoomReady(room.roomCode)
-            }.onFailure { err ->
-                _toastEvents.tryEmit(err.localizedMessage ?: "Call failed")
-            }
+            startDirectCall(target.ownerUid, target.displayName, callMode, onRoomReady)
         }
     }
 
@@ -639,9 +784,11 @@ class QuadCallViewModel(
                 callerName = currentDisplayName(),
                 roomCode = room.roomCode,
                 roomName = room.roomName,
-                callMode = room.parsedCallMode
-            ).onSuccess {
-                _toastEvents.tryEmit("Sent high-volume ring alert to ${contact.displayName}")
+                callMode = room.parsedCallMode,
+                calleeName = contact.displayName
+            ).onSuccess { inviteId ->
+                activeOutgoingInviteIds.add(inviteId)
+                _toastEvents.tryEmit("Ringing ${contact.displayName}...")
             }.onFailure {
                 _toastEvents.tryEmit(it.localizedMessage ?: "Could not ring friend")
             }
@@ -961,10 +1108,17 @@ class QuadCallViewModel(
 
     fun leaveActiveCall() {
         val code = activeRoomCode
+        val inviteIdsToCancel = activeOutgoingInviteIds.toList()
+        activeOutgoingInviteIds.clear()
         cleanupLocalCallSession()
 
-        if (code != null) {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            inviteIdsToCancel.forEach { inviteId ->
+                runCatching {
+                    repository.respondToInvite(inviteId, InviteStatus.CANCELLED)
+                }
+            }
+            if (code != null) {
                 repository.leaveCallRoom(code)
             }
         }

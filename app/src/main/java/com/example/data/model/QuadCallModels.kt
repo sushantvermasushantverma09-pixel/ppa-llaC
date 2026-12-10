@@ -232,6 +232,7 @@ data class CallInvite(
     val callerUid: String = "",
     val callerName: String = "",
     val calleeUid: String = "",
+    val calleeName: String? = null,
     val roomId: String = "",
     val roomName: String = "",
     val callMode: String = CallMode.VIDEO.name,
@@ -242,3 +243,33 @@ data class CallInvite(
     val parsedCallMode: CallMode get() = CallMode.fromString(callMode)
     val parsedStatus: InviteStatus get() = InviteStatus.fromString(status)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val senderUid: String = "",
+    val recipientUid: String = "",
+    val participantUids: List<String> = emptyList(),
+    val text: String = "",
+    val createdAt: Timestamp? = null
+)
+
+enum class CallHistoryDirection {
+    INCOMING,
+    OUTGOING,
+    MISSED
+}
+
+data class CallHistoryItem(
+    val id: String,
+    val peerUid: String,
+    val peerName: String,
+    val direction: CallHistoryDirection,
+    val callMode: CallMode,
+    val timestampMillis: Long,
+    val roomId: String,
+    val inviteStatus: InviteStatus
+)
+

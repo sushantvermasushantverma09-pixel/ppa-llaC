@@ -144,6 +144,7 @@
         "callerUid": { "type": "string", "description": "Caller Firebase Auth UID" },
         "callerName": { "type": "string", "description": "Caller display name" },
         "calleeUid": { "type": "string", "description": "Recipient Firebase Auth UID" },
+        "calleeName": { "type": "string", "description": "Optional recipient display name for call history" },
         "roomId": { "type": "string", "description": "Target 4-person call room ID" },
         "roomName": { "type": "string", "description": "Target call room display name" },
         "callMode": { "type": "string", "enum": ["VOICE", "VIDEO"], "description": "Voice or Video mode" },
@@ -152,6 +153,20 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
       "required": ["callerUid", "callerName", "calleeUid", "roomId", "roomName", "callMode", "status", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "1:1 message between two QuadCall users",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "description": "Deterministic sorted pair chat ID" },
+        "senderUid": { "type": "string", "description": "Sender Firebase Auth UID" },
+        "recipientUid": { "type": "string", "description": "Recipient Firebase Auth UID" },
+        "participantUids": { "type": "array", "description": "Bounded 2-element list of sender and recipient UIDs" },
+        "text": { "type": "string", "description": "Message body text" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" }
+      },
+      "required": ["chatId", "senderUid", "recipientUid", "participantUids", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -186,6 +201,10 @@
     "/call_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/CallInvite" },
       "description": "Real-time incoming call alerts triggering high-volume ringtone notifications"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "1:1 messages between two authenticated QuadCall users"
     }
   }
 }

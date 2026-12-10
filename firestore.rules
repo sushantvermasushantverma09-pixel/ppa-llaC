@@ -23,6 +23,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidChatId(chatId) {
+      return chatId is string && chatId.size() >= 3 && chatId.size() <= 260 && chatId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidDialCode(code) {
       return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
     }
@@ -120,12 +124,25 @@ service cloud.firestore {
       return isValidId(data.callerUid) &&
              data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 60 &&
              isValidId(data.calleeUid) &&
+             (!('calleeName' in data) || (data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 60)) &&
              isValidDialCode(data.roomId) &&
              data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
              data.callMode in ['VOICE', 'VIDEO'] &&
              data.status in ['RINGING', 'ACCEPTED', 'DECLINED', 'CANCELLED', 'ENDED'] &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data, chatId) {
+      return isValidChatId(data.chatId) && data.chatId == chatId &&
+             isValidId(data.senderUid) && data.senderUid == request.auth.uid &&
+             isValidId(data.recipientUid) && data.recipientUid != request.auth.uid &&
+             data.participantUids is list &&
+             data.participantUids.size() == 2 &&
+             data.senderUid in data.participantUids &&
+             data.recipientUid in data.participantUids &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             isValidTimestamp(data.createdAt);
     }
 
     // --- COLLECTIONS ---
@@ -361,7 +378,7 @@ service cloud.firestore {
                          'roomName', 'callMode', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'callerUid', 'callerName', 'calleeUid', 'roomId',
+                         'callerUid', 'callerName', 'calleeUid', 'calleeName', 'roomId',
                          'roomName', 'callMode', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidCallInvite(incoming());
@@ -386,6 +403,37 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidId(inviteId) &&
                        (existing().calleeUid == request.auth.uid || existing().callerUid == request.auth.uid);
+    }
+
+    // 6. 1:1 Encrypted-Session Chat Messages
+    match /chats/{chatId}/messages/{messageId} {
+      allow get: if isSignedIn() &&
+                    isValidChatId(chatId) &&
+                    isValidId(messageId) &&
+                    request.auth.uid in existing().participantUids;
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn() &&
+                       isValidChatId(chatId) &&
+                       isValidId(messageId) &&
+                       incoming().keys().hasAll([
+                         'chatId', 'senderUid', 'recipientUid',
+                         'participantUids', 'text', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'chatId', 'senderUid', 'recipientUid',
+                         'participantUids', 'text', 'createdAt'
+                       ]) &&
+                       isValidChatMessage(incoming(), chatId);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidChatId(chatId) &&
+                       isValidId(messageId) &&
+                       existing().senderUid == request.auth.uid;
     }
   }
 }

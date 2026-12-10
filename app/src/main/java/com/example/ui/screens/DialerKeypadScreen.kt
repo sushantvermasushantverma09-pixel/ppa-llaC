@@ -15,13 +15,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CallMode
 import com.example.data.model.ContactEntry
@@ -42,13 +41,11 @@ import com.example.ui.components.DialerKeypad
 @Composable
 fun DialerKeypadScreen(
     contactsState: UiState<List<ContactEntry>>,
-    onJoinRoomCode: (String) -> Unit,
-    onDialFriendCode: (String, CallMode) -> Unit,
+    onDialInput: (String, CallMode) -> Unit,
     onToggleMuteShortcut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var dialTargetIsRoom by remember { mutableStateOf(false) }
-    var code by remember { mutableStateOf("") }
+    var dialInput by remember { mutableStateOf("") }
     val contacts = (contactsState as? UiState.Success)?.data.orEmpty()
     val speedDialContacts = contacts.filter { it.speedDialSlot in 1L..9L }
 
@@ -60,29 +57,15 @@ fun DialerKeypadScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Keypad Navigation",
-            style = MaterialTheme.typography.headlineMedium
+            text = "Keypad",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Touch or use hardware keys (0–9, *, #, Enter) for fast dialing, speed-dialing, and joining 4-person rooms.",
+            text = "Enter a phone number, 6-digit QuadCall code, or 1-digit speed dial to ring directly.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilterChip(
-                selected = !dialTargetIsRoom,
-                onClick = { dialTargetIsRoom = false },
-                label = { Text("Dial Friend Code") },
-                modifier = Modifier.testTag("mode_dial_friend_chip")
-            )
-            FilterChip(
-                selected = dialTargetIsRoom,
-                onClick = { dialTargetIsRoom = true },
-                label = { Text("Join Room Code") },
-                modifier = Modifier.testTag("mode_join_room_chip")
-            )
-        }
 
         if (speedDialContacts.isNotEmpty()) {
             FlowRow(
@@ -91,7 +74,7 @@ fun DialerKeypadScreen(
             ) {
                 speedDialContacts.forEach { entry ->
                     AssistChip(
-                        onClick = { code = entry.dialCode },
+                        onClick = { dialInput = entry.dialCode },
                         label = { Text("${entry.speedDialSlot}: ${entry.displayName}") }
                     )
                 }
@@ -99,24 +82,17 @@ fun DialerKeypadScreen(
         }
 
         DialerKeypad(
-            codeValue = code,
+            codeValue = dialInput,
             onDigitPressed = { digit ->
-                if (code.length < 6) code += digit
+                if (dialInput.length < 15) dialInput += digit
             },
             onBackspace = {
-                if (code.isNotEmpty()) code = code.dropLast(1)
+                if (dialInput.isNotEmpty()) dialInput = dialInput.dropLast(1)
             },
-            onClear = { code = "" },
+            onClear = { dialInput = "" },
             onSubmit = {
-                if (code.length == 6) {
-                    if (dialTargetIsRoom) onJoinRoomCode(code)
-                    else onDialFriendCode(code, CallMode.VIDEO)
-                } else if (code.length == 1) {
-                    val slot = code.toLongOrNull()
-                    val match = speedDialContacts.firstOrNull { it.speedDialSlot == slot }
-                    if (match != null) {
-                        onDialFriendCode(match.dialCode, CallMode.VIDEO)
-                    }
+                if (dialInput.isNotEmpty()) {
+                    onDialInput(dialInput, CallMode.VOICE)
                 }
             },
             onStarAction = onToggleMuteShortcut
@@ -126,47 +102,31 @@ fun DialerKeypadScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (dialTargetIsRoom) {
-                Button(
-                    onClick = { if (code.length == 6) onJoinRoomCode(code) },
-                    enabled = code.length == 6,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("keypad_join_room_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Join 4-Person Room")
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = { if (code.length == 6) onDialFriendCode(code, CallMode.VOICE) },
-                    enabled = code.length == 6,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("keypad_voice_call_button")
-                ) {
-                    Icon(Icons.Rounded.Call, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Voice Call")
-                }
-                Button(
-                    onClick = { if (code.length == 6) onDialFriendCode(code, CallMode.VIDEO) },
-                    enabled = code.length == 6,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("keypad_video_call_button")
-                ) {
-                    Icon(Icons.Rounded.Videocam, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Video Call")
-                }
+            Button(
+                onClick = { if (dialInput.isNotEmpty()) onDialInput(dialInput, CallMode.VOICE) },
+                enabled = dialInput.isNotEmpty(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .testTag("keypad_voice_call_button")
+            ) {
+                Icon(Icons.Rounded.Call, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Voice Call")
+            }
+            FilledTonalButton(
+                onClick = { if (dialInput.isNotEmpty()) onDialInput(dialInput, CallMode.VIDEO) },
+                enabled = dialInput.isNotEmpty(),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .testTag("keypad_video_call_button")
+            ) {
+                Icon(Icons.Rounded.Videocam, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Video Call")
             }
         }
     }

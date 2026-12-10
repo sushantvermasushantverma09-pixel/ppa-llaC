@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
 import com.example.data.model.CallRoom
+import com.example.data.model.ChatMessage
 import com.example.data.model.ContactEntry
 import com.example.data.model.DialCodeMapping
 import com.example.data.model.InviteStatus
@@ -31,6 +32,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -307,6 +309,26 @@ class QuadCallRepository(
             val snap = db.collection("dial_codes").document(sanitized).get().await()
             val mapping = if (snap.exists()) {
                 snap.toObject(DialCodeMapping::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+            Result.success(mapping)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupByPhoneNumber(rawPhone: String, countryIso: String): Result<PhoneHashMapping?> {
+        val normalized = PhoneNumberHelper.normalizeToE164(rawPhone, countryIso)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid phone number or 6-digit QuadCall code"))
+        val hash = PhoneNumberHelper.hashPhoneE164(normalized)
+        val path = "phone_hashes/$hash"
+        return try {
+            requireUserId()
+            val snap = db.collection("phone_hashes").document(hash).get().await()
+            val mapping = if (snap.exists()) {
+                snap.toObject(PhoneHashMapping::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             } else null
             Result.success(mapping)
         } catch (e: CancellationException) {
@@ -864,12 +886,42 @@ class QuadCallRepository(
         )
     }
 
+    fun observeCallHistory(userId: String): Flow<List<CallInvite>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "call_invites"
+        val incomingFlow = db.collection("call_invites")
+            .whereEqualTo("calleeUid", uid)
+            .snapshots()
+            .map { qs ->
+                qs.toObjects(CallInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        val outgoingFlow = db.collection("call_invites")
+            .whereEqualTo("callerUid", uid)
+            .snapshots()
+            .map { qs ->
+                qs.toObjects(CallInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+
+        emitAll(
+            combine(incomingFlow, outgoingFlow) { incoming, outgoing ->
+                (incoming + outgoing)
+                    .distinctBy { it.id }
+                    .sortedByDescending { invite ->
+                        val ts = invite.createdAt ?: invite.updatedAt
+                        (ts?.seconds ?: 0L) * 1_000_000_000L + (ts?.nanoseconds ?: 0)
+                    }
+            }.guardFirestoreErrors(OperationType.LIST, path, uid)
+        )
+    }
+
     suspend fun sendCallInvite(
         calleeUid: String,
         callerName: String,
         roomCode: String,
         roomName: String,
-        callMode: CallMode
+        callMode: CallMode,
+        calleeName: String? = null
     ): Result<String> {
         val uid = try {
             requireUserId()
@@ -879,19 +931,19 @@ class QuadCallRepository(
         val path = "call_invites"
         return try {
             val docRef = db.collection("call_invites").document()
-            docRef.set(
-                mapOf(
-                    "callerUid" to uid,
-                    "callerName" to callerName.trim().ifBlank { "Friend" }.take(60),
-                    "calleeUid" to calleeUid,
-                    "roomId" to roomCode,
-                    "roomName" to roomName.trim().ifBlank { "QuadCall Room" }.take(50),
-                    "callMode" to callMode.name,
-                    "status" to InviteStatus.RINGING.name,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mapOf(
+                "callerUid" to uid,
+                "callerName" to callerName.trim().ifBlank { "Friend" }.take(60),
+                "calleeUid" to calleeUid,
+                "calleeName" to calleeName?.trim()?.takeIf { it.isNotBlank() }?.take(60),
+                "roomId" to roomCode,
+                "roomName" to roomName.trim().ifBlank { "QuadCall Room" }.take(50),
+                "callMode" to callMode.name,
+                "status" to InviteStatus.RINGING.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -920,7 +972,67 @@ class QuadCallRepository(
         }
     }
 
+    // --- 1:1 CHAT MESSAGES ---
+
+    fun observeChatMessages(userId: String, peerUid: String): Flow<List<ChatMessage>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val chatId = chatIdForPair(uid, peerUid)
+        val path = "chats/$chatId/messages"
+        emitAll(
+            db.collection("chats").document(chatId).collection("messages")
+                .whereArrayContains("participantUids", uid)
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { msg ->
+                            (msg.createdAt?.seconds ?: Long.MAX_VALUE) * 1_000_000_000L +
+                                (msg.createdAt?.nanoseconds ?: 0)
+                        }
+                }
+                .guardFirestoreErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    suspend fun sendChatMessage(peerUid: String, rawText: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val text = rawText.trim().take(2000)
+        if (text.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Message cannot be empty"))
+        }
+        val chatId = chatIdForPair(uid, peerUid)
+        val path = "chats/$chatId/messages"
+        return try {
+            require(peerUid != uid) { "Cannot message yourself" }
+            val msgRef = db.collection("chats").document(chatId)
+                .collection("messages").document()
+            msgRef.set(
+                mapOf(
+                    "chatId" to chatId,
+                    "senderUid" to uid,
+                    "recipientUid" to peerUid,
+                    "participantUids" to listOf(uid, peerUid).sorted(),
+                    "text" to text,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
+        fun chatIdForPair(uidA: String, uidB: String): String =
+            listOf(uidA, uidB).sorted().joinToString("_")
+
         fun generateDeterministicSixDigitCode(seed: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
             val num = ((digest[0].toInt() and 0xFF) shl 24) or

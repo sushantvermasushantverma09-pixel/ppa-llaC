@@ -17,6 +17,20 @@ object WhatsAppInviteHelper {
     private const val WHATSAPP_PACKAGE = "com.whatsapp"
     private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
 
+    fun buildAppInviteMessage(inviterName: String): String {
+        val cleanInviter = inviterName.trim().ifBlank { "Your friend" }
+        return "$cleanInviter invited you to QuadCall — end-to-end encrypted HD voice & video calls with AI noise cancellation! Join here: https://quadcall.app/invite"
+    }
+
+    fun inviteContactToAppOnWhatsApp(
+        context: Context,
+        phoneE164: String,
+        inviterName: String
+    ): Boolean {
+        val message = buildAppInviteMessage(inviterName)
+        return openWhatsAppDirectChat(context, phoneE164, message)
+    }
+
     fun buildInviteMessage(
         inviterName: String,
         inviterDialCode: String,
