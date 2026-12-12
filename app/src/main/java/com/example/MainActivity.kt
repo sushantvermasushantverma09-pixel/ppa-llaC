@@ -598,6 +598,10 @@ private fun AuthenticatedQuadCallApp(
                             peerName = route.peerName,
                             peerPhone = route.peerPhone,
                             messagesState = messagesState,
+                            wallpaperUriString = preferences.chatWallpaperUri,
+                            songUriString = preferences.chatMusicUri,
+                            onWallpaperChanged = { uri -> viewModel.setChatWallpaperUri(uri) },
+                            onSongChanged = { uri -> viewModel.setChatMusicUri(uri) },
                             onBack = { navController.popBackStack() },
                             onVoiceCall = {
                                 viewModel.startDirectCall(
@@ -623,6 +627,9 @@ private fun AuthenticatedQuadCallApp(
                             },
                             onSendMessage = { text ->
                                 viewModel.sendChatMessage(route.peerUid, text)
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
                     }

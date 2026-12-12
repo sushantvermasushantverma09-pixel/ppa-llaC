@@ -430,6 +430,14 @@ class QuadCallViewModel(
         viewModelScope.launch { prefsRepository.setVibrateOnIncoming(enabled) }
     }
 
+    fun setChatWallpaperUri(uri: String?) {
+        viewModelScope.launch { prefsRepository.setChatWallpaperUri(uri) }
+    }
+
+    fun setChatMusicUri(uri: String?) {
+        viewModelScope.launch { prefsRepository.setChatMusicUri(uri) }
+    }
+
     fun addContactByDialCode(dialCode: String, speedDialSlot: Int = 0) {
         viewModelScope.launch {
             repository.addContactByDialCode(dialCode, speedDialSlot)

@@ -1,0 +1,586 @@
+package com.quadcall.app.ui
+
+import android.media.MediaPlayer
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+
+data class ChatMessageUi(
+    val id: String,
+    val text: String = "",
+    val time: String,
+    val isOutgoing: Boolean,
+    val isVoiceNote: Boolean = false,
+    val voiceDuration: String = "0:42",
+    val reaction: String? = null
+)
+
+@Composable
+fun QuadCallChatScreen(
+    contactName: String = "Rounak",
+    lastSeen: String = "last seen today at 11:57 am",
+    onBack: () -> Unit,
+    onStartVoiceCall: () -> Unit,
+    onStartVideoCall: () -> Unit,
+    onNewGroupCall: () -> Unit
+) {
+    val context = LocalContext.current
+
+    // Midnight Indigo & Cyan Palette
+    val bgDeepNavy = Color(0xFF0B1020)
+    val barSurface = Color(0xFF141B2D)
+    val bubbleOutgoing = Color(0xFF3730A3)
+    val bubbleIncoming = Color(0xFF1E293B)
+    val cyanAccent = Color(0xFF38BDF8)
+    val textWhite = Color(0xFFF8FAFC)
+    val textMuted = Color(0xFF94A3B8)
+
+    // Chat State
+    var messages by remember {
+        mutableStateOf(
+            listOf(
+                ChatMessageUi("1", "Hey, are we still on for the project review today?", "11:55 am", isOutgoing = true),
+                ChatMessageUi("2", "Sent the design file over, let me know what you think", "11:55 am", isOutgoing = true),
+                ChatMessageUi("3", "Yeah, looking at it now. Looks super solid!", "11:56 am", isOutgoing = false),
+                ChatMessageUi("4", "Can we jump on a call in 5?", "11:56 am", isOutgoing = false),
+                ChatMessageUi("5", "", "11:56 am", isOutgoing = false, isVoiceNote = true, voiceDuration = "0:42")
+            )
+        )
+    }
+    var draftText by remember { mutableStateOf("") }
+    var showMenu by remember { mutableStateOf(false) }
+    var showThemeSheet by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    // Custom Background State: Wallpaper, Animation/GIF, and Song
+    var wallpaperUri by remember { mutableStateOf<Uri?>(null) }
+    var songUri by remember { mutableStateOf<Uri?>(null) }
+    var isSongPlaying by remember { mutableStateOf(false) }
+    var activeVoiceNoteId by remember { mutableStateOf<String?>(null) }
+
+    // Background Song Player
+    val mediaPlayer = remember { MediaPlayer() }
+    DisposableEffect(songUri, isSongPlaying) {
+        try {
+            if (songUri != null && isSongPlaying) {
+                mediaPlayer.reset()
+                mediaPlayer.setDataSource(context, songUri!!)
+                mediaPlayer.isLooping = true
+                mediaPlayer.setVolume(0.35f, 0.35f)
+                mediaPlayer.prepare()
+                mediaPlayer.start()
+            } else if (mediaPlayer.isPlaying) {
+                mediaPlayer.pause()
+            }
+        } catch (_: Exception) {
+        }
+        onDispose {
+            if (mediaPlayer.isPlaying) mediaPlayer.pause()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { mediaPlayer.release() }
+    }
+
+    // Gallery Pickers (Wallpaper / Animation GIF / Song)
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) wallpaperUri = uri }
+
+    val animationPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) wallpaperUri = uri } // Coil renders animated GIF/WebP automatically
+
+    val songPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            songUri = uri
+            isSongPlaying = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgDeepNavy)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // 1. Background Layer (Custom Wallpaper / Animation or Midnight Lightning Gradient)
+        if (wallpaperUri != null) {
+            AsyncImage(
+                model = wallpaperUri,
+                contentDescription = "Chat Wallpaper",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x660B1020)) // Scrim for crisp message readability
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF1A1033),
+                                Color(0xFF2D163E),
+                                bgDeepNavy
+                            )
+                        )
+                    )
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 2. Top Bar (Back, Avatar, Name, Music Toggle, Video Call, Voice Call, 3-Dots Menu)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(barSurface.copy(alpha = 0.94f))
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textWhite)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF232D4B)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = contactName.firstOrNull()?.uppercase() ?: "R",
+                        color = textWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = contactName,
+                            color = textWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        // Music Toggle Pill
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSongPlaying) cyanAccent.copy(alpha = 0.25f) else Color(0xFF232D4B))
+                                .clickable {
+                                    if (songUri == null) {
+                                        showThemeSheet = true
+                                    } else {
+                                        isSongPlaying = !isSongPlaying
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = "Background Music",
+                                tint = if (isSongPlaying) cyanAccent else textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = lastSeen,
+                        color = textMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(onClick = onStartVideoCall) {
+                    Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = cyanAccent)
+                }
+                IconButton(onClick = onStartVoiceCall) {
+                    Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = cyanAccent)
+                }
+
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = textWhite)
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        modifier = Modifier.background(barSurface)
+                    ) {
+                        val menuItems = listOf(
+                            "New group" to { onNewGroupCall() },
+                            "View contact" to { },
+                            "Search" to { showSearchBar = !showSearchBar },
+                            "Media, links and docs" to { },
+                            "Mute notifications" to { },
+                            "Disappearing messages" to { },
+                            "Chat theme" to { showThemeSheet = true },
+                            "More" to { }
+                        )
+                        menuItems.forEach { (title, action) ->
+                            DropdownMenuItem(
+                                text = { Text(title, color = textWhite, fontSize = 14.sp) },
+                                onClick = {
+                                    showMenu = false
+                                    action()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Optional In-Chat Search Bar
+            if (showSearchBar) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(barSurface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        textStyle = TextStyle(color = textWhite, fontSize = 14.sp),
+                        cursorBrush = SolidColor(cyanAccent),
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(bgDeepNavy, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        decorationBox = { inner ->
+                            if (searchQuery.isEmpty()) Text("Search messages...", color = textMuted, fontSize = 14.sp)
+                            inner()
+                        }
+                    )
+                    IconButton(onClick = { showSearchBar = false; searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Search", tint = textMuted)
+                    }
+                }
+            }
+
+            // 3. Messages List
+            val visibleMessages = remember(messages, searchQuery) {
+                if (searchQuery.isBlank()) messages
+                else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                item {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Today",
+                            color = textMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .background(barSurface.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                items(visibleMessages, key = { it.id }) { msg ->
+                    ChatBubbleRow(
+                        message = msg,
+                        outgoingColor = bubbleOutgoing,
+                        incomingColor = bubbleIncoming,
+                        cyanAccent = cyanAccent,
+                        isPlayingVoice = activeVoiceNoteId == msg.id,
+                        onToggleVoice = {
+                            activeVoiceNoteId = if (activeVoiceNoteId == msg.id) null else msg.id
+                        }
+                    )
+                }
+            }
+
+            // 4. Bottom Rounded Input Bar (Emoji, Message, Paperclip, Camera, Cyan Mic/Send)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(barSurface.copy(alpha = 0.96f))
+                        .border(1.dp, Color(0xFF232D4B), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji", tint = textMuted)
+                    }
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it },
+                        textStyle = TextStyle(color = textWhite, fontSize = 15.sp),
+                        cursorBrush = SolidColor(cyanAccent),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        decorationBox = { inner ->
+                            if (draftText.isEmpty()) Text("Message", color = textMuted, fontSize = 15.sp)
+                            inner()
+                        }
+                    )
+                    IconButton(onClick = { showThemeSheet = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.AttachFile, contentDescription = "Attach", tint = textMuted)
+                    }
+                    IconButton(onClick = {
+                        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = "Camera", tint = textMuted)
+                    }
+                }
+
+                // Bright Electric Cyan Mic / Send Button
+                IconButton(
+                    onClick = {
+                        if (draftText.isNotBlank()) {
+                            messages = messages + ChatMessageUi(
+                                id = System.currentTimeMillis().toString(),
+                                text = draftText.trim(),
+                                time = "Now",
+                                isOutgoing = true
+                            )
+                            draftText = ""
+                        } else {
+                            // Add sample Voice Note on Mic tap
+                            messages = messages + ChatMessageUi(
+                                id = System.currentTimeMillis().toString(),
+                                time = "Now",
+                                isOutgoing = true,
+                                isVoiceNote = true,
+                                voiceDuration = "0:05"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(cyanAccent)
+                ) {
+                    Icon(
+                        imageVector = if (draftText.isNotBlank()) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+                        contentDescription = "Send or Voice Note",
+                        tint = bgDeepNavy
+                    )
+                }
+            }
+        }
+
+        // 5. Chat Theme Picker Dialog (Wallpaper, Animation, Background Song)
+        if (showThemeSheet) {
+            AlertDialog(
+                onDismissRequest = { showThemeSheet = false },
+                containerColor = barSurface,
+                title = {
+                    Text("Chat Theme & Background", color = textWhite, fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                wallpaperPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                                showThemeSheet = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = bubbleOutgoing),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Wallpaper, contentDescription = null, tint = textWhite)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose Wallpaper (Photo)", color = textWhite)
+                        }
+
+                        Button(
+                            onClick = {
+                                animationPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                                showThemeSheet = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = bubbleIncoming),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Animation, contentDescription = null, tint = cyanAccent)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose Animation / GIF", color = textWhite)
+                        }
+
+                        Button(
+                            onClick = {
+                                songPicker.launch("audio/*")
+                                showThemeSheet = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = bubbleIncoming),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = cyanAccent)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose Background Song (MP3)", color = textWhite)
+                        }
+
+                        TextButton(
+                            onClick = {
+                                wallpaperUri = null
+                                songUri = null
+                                isSongPlaying = false
+                                showThemeSheet = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Reset to Default Theme", color = textMuted)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showThemeSheet = false }) {
+                        Text("Close", color = cyanAccent)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatBubbleRow(
+    message: ChatMessageUi,
+    outgoingColor: Color,
+    incomingColor: Color,
+    cyanAccent: Color,
+    isPlayingVoice: Boolean,
+    onToggleVoice: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.isOutgoing) Arrangement.End else Arrangement.Start
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 285.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (message.isOutgoing) 16.dp else 4.dp,
+                        bottomEnd = if (message.isOutgoing) 4.dp else 16.dp
+                    )
+                )
+                .background(if (message.isOutgoing) outgoingColor else incomingColor)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (message.isVoiceNote) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onToggleVoice, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = if (isPlayingVoice) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play Voice Note",
+                            tint = Color.White
+                        )
+                    }
+                    // Waveform bars
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val heights = listOf(8, 16, 12, 22, 14, 24, 10, 18, 20, 12, 16, 8, 14, 10)
+                        heights.forEachIndexed { idx, h ->
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(h.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (idx < 4 && isPlayingVoice) cyanAccent else Color(0x99FFFFFF))
+                            )
+                        }
+                    }
+                    Text(message.voiceDuration, color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                }
+            } else {
+                Text(
+                    text = message.text,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(
+                modifier = Modifier.align(Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(message.time, color = Color(0xFFCBD5E1), fontSize = 10.5.sp)
+                if (message.isOutgoing) {
+                    Text("✓✓", color = cyanAccent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}

@@ -85,7 +85,9 @@ data class AppPreferences(
     val spatialAudio: Boolean = true,
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,
-    val vibrateOnIncoming: Boolean = true
+    val vibrateOnIncoming: Boolean = true,
+    val chatWallpaperUri: String? = null,
+    val chatMusicUri: String? = null
 )
 
 @Keep
