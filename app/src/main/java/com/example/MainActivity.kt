@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -75,7 +76,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
+import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
+import com.example.data.model.InviteStatus
 import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.service.CallNotificationService
@@ -131,7 +134,11 @@ private data class TopLevelDestination(
 private data class PendingCallIntent(
     val roomCode: String,
     val inviteId: String? = null,
-    val fromAnswerAction: Boolean = false
+    val callerName: String? = null,
+    val roomName: String? = null,
+    val callMode: String? = null,
+    val fromAnswerAction: Boolean = false,
+    val showIncomingPromptOnly: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -177,12 +184,27 @@ class MainActivity : ComponentActivity() {
         }
         val extraRoom = intent.getStringExtra(CallNotificationService.EXTRA_ROOM_CODE)
         val extraInviteId = intent.getStringExtra(CallNotificationService.EXTRA_INVITE_ID)
+        val extraCallerName = intent.getStringExtra(CallNotificationService.EXTRA_CALLER_NAME)
+        val extraRoomName = intent.getStringExtra(CallNotificationService.EXTRA_ROOM_NAME)
+        val extraCallMode = intent.getStringExtra(CallNotificationService.EXTRA_CALL_MODE)
         val isAnswerAction = intent.action == CallNotificationService.ACTION_ANSWER_CALL
+        val isShowIncomingUi = intent.action == CallNotificationService.ACTION_SHOW_INCOMING_UI ||
+            (!extraInviteId.isNullOrBlank() && !isAnswerAction)
+
+        if ((isAnswerAction || isShowIncomingUi) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+
         if (!extraRoom.isNullOrBlank() && extraRoom.length == 6) {
             pendingCallIntent = PendingCallIntent(
                 roomCode = extraRoom,
                 inviteId = extraInviteId,
-                fromAnswerAction = isAnswerAction
+                callerName = extraCallerName,
+                roomName = extraRoomName,
+                callMode = extraCallMode,
+                fromAnswerAction = isAnswerAction,
+                showIncomingPromptOnly = isShowIncomingUi
             )
         }
     }
@@ -360,6 +382,8 @@ private fun AuthenticatedQuadCallApp(
     val isInChatThread = currentDestination?.hasRoute<ChatThreadRoute>() == true
     val showBottomBar = !isInActiveCall && !isInChatThread
 
+    var pendingWakeInvite by remember { mutableStateOf<CallInvite?>(null) }
+
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collectLatest { message ->
             snackbarHostState.showSnackbar(message)
@@ -382,15 +406,34 @@ private fun AuthenticatedQuadCallApp(
         }
     }
 
+    LaunchedEffect(incomingInvite) {
+        if (incomingInvite != null) {
+            pendingWakeInvite = null
+        }
+    }
+
     LaunchedEffect(pendingCallIntent) {
         if (pendingCallIntent != null) {
-            viewModel.handlePendingRoomIntent(
-                roomCode = pendingCallIntent.roomCode,
-                inviteId = pendingCallIntent.inviteId,
-                fromAnswerAction = pendingCallIntent.fromAnswerAction
-            ) { code ->
-                navController.navigate(ActiveCallRoute(code)) {
-                    launchSingleTop = true
+            if (pendingCallIntent.showIncomingPromptOnly) {
+                pendingWakeInvite = CallInvite(
+                    id = pendingCallIntent.inviteId.orEmpty(),
+                    callerName = pendingCallIntent.callerName?.takeIf { it.isNotBlank() } ?: "Incoming Call",
+                    calleeUid = currentUserId,
+                    roomId = pendingCallIntent.roomCode,
+                    roomName = pendingCallIntent.roomName?.takeIf { it.isNotBlank() } ?: "4-Person Room",
+                    callMode = pendingCallIntent.callMode ?: CallMode.VIDEO.name,
+                    status = InviteStatus.RINGING.name
+                )
+            } else {
+                pendingWakeInvite = null
+                viewModel.handlePendingRoomIntent(
+                    roomCode = pendingCallIntent.roomCode,
+                    inviteId = pendingCallIntent.inviteId,
+                    fromAnswerAction = pendingCallIntent.fromAnswerAction
+                ) { code ->
+                    navController.navigate(ActiveCallRoute(code)) {
+                        launchSingleTop = true
+                    }
                 }
             }
             onConsumePendingRoom()
@@ -425,7 +468,11 @@ private fun AuthenticatedQuadCallApp(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = when {
+            isInActiveCall -> WindowInsets(0, 0, 0, 0)
+            isInChatThread -> WindowInsets.statusBars
+            else -> WindowInsets.safeDrawing
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
@@ -524,11 +571,18 @@ private fun AuthenticatedQuadCallApp(
                         }
                     }
                 }
+                val displayedInvite = incomingInvite ?: pendingWakeInvite
                 IncomingCallBanner(
-                    invite = incomingInvite,
+                    invite = displayedInvite,
                     highVolumeActive = preferences.highVolumeRingtoneOverride,
-                    onAnswer = { invite -> viewModel.answerIncomingInvite(invite) },
-                    onDecline = { invite -> viewModel.declineIncomingInvite(invite) }
+                    onAnswer = { invite ->
+                        pendingWakeInvite = null
+                        viewModel.answerIncomingInvite(invite)
+                    },
+                    onDecline = { invite ->
+                        pendingWakeInvite = null
+                        viewModel.declineIncomingInvite(invite)
+                    }
                 )
             }
 
@@ -659,6 +713,9 @@ private fun AuthenticatedQuadCallApp(
                                         viewModel.leaveActiveCall()
                                     }
                                 )
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
                     }

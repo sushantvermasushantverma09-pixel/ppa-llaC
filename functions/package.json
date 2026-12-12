@@ -1,0 +1,12 @@
+{
+  "name": "quadcall-functions",
+  "description": "Firebase Cloud Functions for QuadCall incoming call and cancel call high-priority FCM wakeups",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.1",
+    "firebase-functions": "^6.3.2"
+  }
+}

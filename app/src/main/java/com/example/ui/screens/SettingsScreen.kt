@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.os.Build
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +63,8 @@ import com.example.R
 import com.example.data.model.AppPreferences
 import com.example.data.model.ThemeMode
 import com.example.rtc.LiveKitConfigStatus
+import com.example.ui.components.BackgroundCallReadinessDialog
+import com.example.util.BackgroundCallReadinessHelper
 
 @Composable
 fun SettingsScreen(
@@ -75,9 +83,26 @@ fun SettingsScreen(
     onTestIncomingAlert: () -> Unit,
     onLinkPhoneNumber: (String) -> Unit,
     onSignOut: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showPhoneDialog by remember { mutableStateOf(false) }
+    var showReadinessDialog by remember { mutableStateOf(false) }
+    var readinessStatus by remember {
+        mutableStateOf(BackgroundCallReadinessHelper.readStatus(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                readinessStatus = BackgroundCallReadinessHelper.readStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -249,6 +274,61 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Test High-Volume Ringtone & Banner")
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    !readinessStatus.canFullScreenIntent
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { BackgroundCallReadinessHelper.openFullScreenIntentSettings(context) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_fullscreen_intent_button")
+                    ) {
+                        Text("Allow Lockscreen Call Pop-Up (Android 14+)")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { BackgroundCallReadinessHelper.openBatteryOptimizationSettings(context) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_battery_optimization_button")
+                ) {
+                    Text(
+                        if (readinessStatus.isBatteryUnrestricted) {
+                            "Battery Optimization: Unrestricted ✓"
+                        } else {
+                            "Allow Background Calls (Unrestricted Battery)"
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val openedDirect = BackgroundCallReadinessHelper.openAutoStartSettings(context)
+                        if (!openedDirect) {
+                            onShowMessage("Open Battery -> Unrestricted & enable Auto-Start in App Info")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_autostart_button")
+                ) {
+                    Text("Auto-Start Settings (Redmi, Vivo, Oppo, Realme)")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(
+                    onClick = { showReadinessDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_background_guide_button")
+                ) {
+                    Text("Background & Lockscreen Call Setup Guide")
+                }
             }
         }
 
@@ -398,6 +478,13 @@ fun SettingsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showReadinessDialog) {
+        BackgroundCallReadinessDialog(
+            onDismiss = { showReadinessDialog = false },
+            onOpenFallbackInfoToast = onShowMessage
         )
     }
 }

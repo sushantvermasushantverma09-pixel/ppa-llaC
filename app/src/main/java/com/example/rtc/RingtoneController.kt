@@ -52,7 +52,6 @@ class RingtoneController(context: Context) {
                 AudioAttributes.USAGE_NOTIFICATION_RINGTONE
             }
 
-            val afd = appContext.resources.openRawResourceFd(R.raw.quadcall_ringtone)
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -60,8 +59,9 @@ class RingtoneController(context: Context) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
-                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
+                appContext.resources.openRawResourceFd(R.raw.quadcall_ringtone).use { afd ->
+                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                }
                 isLooping = true
                 if (highVolumeOverride) {
                     setVolume(1.0f, 1.0f)

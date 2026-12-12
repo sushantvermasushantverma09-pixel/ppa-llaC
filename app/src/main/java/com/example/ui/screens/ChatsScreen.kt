@@ -113,7 +113,7 @@ fun ChatsScreen(
         onContactsPermissionResult(granted)
     }
 
-    val allRows = remember(syncedContacts, savedContacts) {
+    val allRows = remember(syncedContacts, savedContacts, searchQuery) {
         val q = searchQuery.trim().lowercase()
         val matchedRows = mutableListOf<ChatListRow.QuadCallUser>()
         val seenUids = mutableSetOf<String>()

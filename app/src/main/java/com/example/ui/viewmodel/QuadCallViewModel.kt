@@ -455,6 +455,10 @@ class QuadCallViewModel(
         viewModelScope.launch { prefsRepository.setChatMusicUri(uri) }
     }
 
+    fun setBackgroundSetupPromptShown(shown: Boolean) {
+        viewModelScope.launch { prefsRepository.setBackgroundSetupPromptShown(shown) }
+    }
+
     fun addContactByDialCode(dialCode: String, speedDialSlot: Int = 0) {
         viewModelScope.launch {
             repository.addContactByDialCode(dialCode, speedDialSlot)
@@ -830,7 +834,7 @@ class QuadCallViewModel(
         fromAnswerAction: Boolean,
         onJoined: (String) -> Unit
     ) {
-        if (fromAnswerAction) {
+        if (fromAnswerAction || !inviteId.isNullOrBlank()) {
             CallNotificationService.stopRingtoneAndDismiss(appContext)
             _simulatedInvite.value = null
             if (!inviteId.isNullOrBlank() && !inviteId.startsWith("test_")) {
@@ -1013,7 +1017,10 @@ class QuadCallViewModel(
                         } else {
                             participantMap.remove(uid)
                         }
-                        val ordered = participantUids.mapNotNull { participantMap[it] }
+                        val latestUids = _activeCallState.value.room?.participantUids
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: participantMap.keys.toList()
+                        val ordered = latestUids.mapNotNull { participantMap[it] }
                         _activeCallState.update { it.copy(participants = ordered) }
                     }
                 }

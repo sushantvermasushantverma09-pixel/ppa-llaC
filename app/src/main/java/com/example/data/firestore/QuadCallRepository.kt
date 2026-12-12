@@ -983,10 +983,18 @@ class QuadCallRepository(
     }
 
     suspend fun respondToInvite(inviteId: String, status: InviteStatus): Result<Unit> {
+        if (inviteId.isBlank()) return Result.success(Unit)
         val path = "call_invites/$inviteId"
         return try {
             requireUserId()
-            db.collection("call_invites").document(inviteId).update(
+            val docRef = db.collection("call_invites").document(inviteId)
+            val snap = docRef.get().await()
+            if (!snap.exists()) return Result.success(Unit)
+            val currentStatus = snap.getString("status")
+            if (currentStatus != InviteStatus.RINGING.name) {
+                return Result.success(Unit)
+            }
+            docRef.update(
                 mapOf(
                     "status" to status.name,
                     "updatedAt" to FieldValue.serverTimestamp()

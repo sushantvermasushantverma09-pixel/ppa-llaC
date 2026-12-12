@@ -87,7 +87,8 @@ data class AppPreferences(
     val highVolumeRingtoneOverride: Boolean = true,
     val vibrateOnIncoming: Boolean = true,
     val chatWallpaperUri: String? = null,
-    val chatMusicUri: String? = null
+    val chatMusicUri: String? = null,
+    val backgroundSetupPromptShown: Boolean = false
 )
 
 @Keep

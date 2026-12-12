@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.content.Context
+import android.os.PowerManager
 import android.util.Log
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.preferences.UserPreferencesRepository
@@ -89,6 +91,9 @@ class QuadCallFirebaseService : FirebaseMessagingService() {
         serviceScope.launch {
             runCatching {
                 val context = applicationContext
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context)
+                }
                 if (FirebaseApp.getApps(context).isNotEmpty() && Firebase.auth.currentUser != null) {
                     QuadCallRepository(context).updateFcmToken(token)
                 }
@@ -100,26 +105,41 @@ class QuadCallFirebaseService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
+        if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(applicationContext) }
+        }
         when (val event = FcmCallPayloadParser.parse(remoteMessage.data)) {
             is FcmCallEvent.IncomingCall -> {
-                val prefs = runCatching {
-                    runBlocking(Dispatchers.IO) {
-                        UserPreferencesRepository(applicationContext).preferencesFlow.firstOrNull()
-                    }
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wakeLock = runCatching {
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "QuadCall:IncomingFcmWakeLock")
                 }.getOrNull()
+                runCatching { wakeLock?.acquire(10_000L) }
 
-                CallNotificationService.startIncomingCallAlert(
-                    context = this,
-                    inviteId = event.inviteId,
-                    callerName = event.callerName,
-                    roomCode = event.roomCode,
-                    roomName = event.roomName,
-                    callMode = event.callMode,
-                    highVolumeOverride = prefs?.highVolumeRingtoneOverride ?: true,
-                    vibrate = prefs?.vibrateOnIncoming ?: true,
-                    livekitWsUrl = event.livekitWsUrl,
-                    livekitToken = event.livekitToken
-                )
+                try {
+                    val prefs = runCatching {
+                        runBlocking(Dispatchers.IO) {
+                            UserPreferencesRepository(applicationContext).preferencesFlow.firstOrNull()
+                        }
+                    }.getOrNull()
+
+                    CallNotificationService.startIncomingCallAlert(
+                        context = this,
+                        inviteId = event.inviteId,
+                        callerName = event.callerName,
+                        roomCode = event.roomCode,
+                        roomName = event.roomName,
+                        callMode = event.callMode,
+                        highVolumeOverride = prefs?.highVolumeRingtoneOverride ?: true,
+                        vibrate = prefs?.vibrateOnIncoming ?: true,
+                        livekitWsUrl = event.livekitWsUrl,
+                        livekitToken = event.livekitToken
+                    )
+                } finally {
+                    runCatching {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    }
+                }
             }
 
             is FcmCallEvent.CancelCall -> {

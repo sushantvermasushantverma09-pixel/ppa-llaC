@@ -28,7 +28,7 @@ class CallNotificationService : Service() {
     override fun onCreate() {
         super.onCreate()
         ringtoneController = RingtoneController(this)
-        ensureChannels()
+        ensureChannels(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +76,9 @@ class CallNotificationService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+            else -> {
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -111,71 +114,16 @@ class CallNotificationService : Service() {
         callMode: String,
         livekitWsUrl: String = "",
         livekitToken: String = ""
-    ): Notification {
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            100,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_INVITE_ID, inviteId)
-                putExtra(EXTRA_ROOM_CODE, roomCode)
-                putExtra(EXTRA_CALL_MODE, callMode)
-                if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
-                if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val answerIntent = PendingIntent.getBroadcast(
-            this,
-            101,
-            Intent(this, CallActionReceiver::class.java).apply {
-                action = ACTION_ANSWER_CALL
-                putExtra(EXTRA_INVITE_ID, inviteId)
-                putExtra(EXTRA_ROOM_CODE, roomCode)
-                putExtra(EXTRA_CALL_MODE, callMode)
-                if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
-                if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val declineIntent = PendingIntent.getBroadcast(
-            this,
-            102,
-            Intent(this, CallActionReceiver::class.java).apply {
-                action = ACTION_DECLINE_CALL
-                putExtra(EXTRA_INVITE_ID, inviteId)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val callerPerson = Person.Builder()
-            .setName("$callerName • $roomName (4-Person E2EE)")
-            .setImportant(true)
-            .build()
-
-        return NotificationCompat.Builder(this, CHANNEL_INCOMING_ID)
-            .setSmallIcon(R.drawable.ic_call_notification)
-            .setContentTitle(getString(R.string.incoming_call_banner_title))
-            .setContentText("$callerName • $callMode Call (E2EE)")
-            .setContentIntent(contentIntent)
-            .setFullScreenIntent(contentIntent, true)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setOngoing(true)
-            .setColorized(true)
-            .setColor(0xFF0C5460.toInt())
-            .setStyle(
-                NotificationCompat.CallStyle.forIncomingCall(
-                    callerPerson,
-                    declineIntent,
-                    answerIntent
-                )
-            )
-            .addPerson(callerPerson)
-            .build()
-    }
+    ): Notification = createIncomingCallNotification(
+        context = this,
+        inviteId = inviteId,
+        callerName = callerName,
+        roomCode = roomCode,
+        roomName = roomName,
+        callMode = callMode,
+        livekitWsUrl = livekitWsUrl,
+        livekitToken = livekitToken
+    )
 
     private fun buildOngoingCallNotification(
         roomCode: String,
@@ -220,31 +168,6 @@ class CallNotificationService : Service() {
             .build()
     }
 
-    private fun ensureChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            val incomingChannel = NotificationChannel(
-                CHANNEL_INCOMING_ID,
-                getString(R.string.notif_channel_incoming_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = getString(R.string.notif_channel_incoming_desc)
-                setSound(null, null) // Custom RingtoneController manages high-volume override audio
-                enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            val ongoingChannel = NotificationChannel(
-                CHANNEL_ONGOING_ID,
-                getString(R.string.notif_channel_ongoing_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notif_channel_ongoing_desc)
-            }
-            nm.createNotificationChannel(incomingChannel)
-            nm.createNotificationChannel(ongoingChannel)
-        }
-    }
-
     override fun onDestroy() {
         ringtoneController.stopRinging()
         super.onDestroy()
@@ -265,6 +188,7 @@ class CallNotificationService : Service() {
         const val ACTION_ANSWER_CALL = "com.example.action.ANSWER_CALL"
         const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
         const val ACTION_HANGUP_CALL = "com.example.action.HANGUP_CALL"
+        const val ACTION_SHOW_INCOMING_UI = "com.example.action.SHOW_INCOMING_UI"
 
         const val EXTRA_INVITE_ID = "extra_invite_id"
         const val EXTRA_CALLER_NAME = "extra_caller_name"
@@ -276,6 +200,128 @@ class CallNotificationService : Service() {
         const val EXTRA_TRANSPORT_LABEL = "extra_transport_label"
         const val EXTRA_LIVEKIT_WS_URL = "extra_livekit_ws_url"
         const val EXTRA_LIVEKIT_TOKEN = "extra_livekit_token"
+
+        private fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                val incomingChannel = NotificationChannel(
+                    CHANNEL_INCOMING_ID,
+                    context.getString(R.string.notif_channel_incoming_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = context.getString(R.string.notif_channel_incoming_desc)
+                    setSound(null, null) // Custom RingtoneController manages high-volume override audio
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                val ongoingChannel = NotificationChannel(
+                    CHANNEL_ONGOING_ID,
+                    context.getString(R.string.notif_channel_ongoing_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.notif_channel_ongoing_desc)
+                }
+                nm.createNotificationChannel(incomingChannel)
+                nm.createNotificationChannel(ongoingChannel)
+            }
+        }
+
+        private fun createIncomingCallNotification(
+            context: Context,
+            inviteId: String,
+            callerName: String,
+            roomCode: String,
+            roomName: String,
+            callMode: String,
+            livekitWsUrl: String = "",
+            livekitToken: String = ""
+        ): Notification {
+            ensureChannels(context)
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                100,
+                Intent(context, MainActivity::class.java).apply {
+                    action = ACTION_SHOW_INCOMING_UI
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(EXTRA_INVITE_ID, inviteId)
+                    putExtra(EXTRA_CALLER_NAME, callerName)
+                    putExtra(EXTRA_ROOM_CODE, roomCode)
+                    putExtra(EXTRA_ROOM_NAME, roomName)
+                    putExtra(EXTRA_CALL_MODE, callMode)
+                    if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                    if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val fullScreenPendingIntent = PendingIntent.getActivity(
+                context,
+                103,
+                Intent(context, MainActivity::class.java).apply {
+                    action = ACTION_SHOW_INCOMING_UI
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(EXTRA_INVITE_ID, inviteId)
+                    putExtra(EXTRA_CALLER_NAME, callerName)
+                    putExtra(EXTRA_ROOM_CODE, roomCode)
+                    putExtra(EXTRA_ROOM_NAME, roomName)
+                    putExtra(EXTRA_CALL_MODE, callMode)
+                    if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                    if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val answerIntent = PendingIntent.getBroadcast(
+                context,
+                101,
+                Intent(context, CallActionReceiver::class.java).apply {
+                    action = ACTION_ANSWER_CALL
+                    putExtra(EXTRA_INVITE_ID, inviteId)
+                    putExtra(EXTRA_ROOM_CODE, roomCode)
+                    putExtra(EXTRA_CALL_MODE, callMode)
+                    if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                    if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val declineIntent = PendingIntent.getBroadcast(
+                context,
+                102,
+                Intent(context, CallActionReceiver::class.java).apply {
+                    action = ACTION_DECLINE_CALL
+                    putExtra(EXTRA_INVITE_ID, inviteId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val callerPerson = Person.Builder()
+                .setName("$callerName • $roomName (4-Person E2EE)")
+                .setImportant(true)
+                .build()
+
+            return NotificationCompat.Builder(context, CHANNEL_INCOMING_ID)
+                .setSmallIcon(R.drawable.ic_call_notification)
+                .setContentTitle(context.getString(R.string.incoming_call_banner_title))
+                .setContentText("$callerName • $callMode Call (E2EE)")
+                .setContentIntent(contentIntent)
+                .setFullScreenIntent(fullScreenPendingIntent, true)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setAutoCancel(true)
+                .setOngoing(true)
+                .setColorized(true)
+                .setColor(0xFF0C5460.toInt())
+                .setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(
+                        callerPerson,
+                        declineIntent,
+                        answerIntent
+                    )
+                )
+                .addPerson(callerPerson)
+                .build()
+        }
 
         fun startIncomingCallAlert(
             context: Context,
@@ -289,6 +335,7 @@ class CallNotificationService : Service() {
             livekitWsUrl: String = "",
             livekitToken: String = ""
         ) {
+            ensureChannels(context)
             val intent = Intent(context, CallNotificationService::class.java).apply {
                 action = ACTION_START_INCOMING
                 putExtra(EXTRA_INVITE_ID, inviteId)
@@ -301,8 +348,31 @@ class CallNotificationService : Service() {
                 if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
                 if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
             }
-            runCatching {
+            val started = runCatching {
                 ContextCompat.startForegroundService(context, intent)
+            }.isSuccess
+            if (!started) {
+                val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                if (canNotify) {
+                    runCatching {
+                        val nm = context.getSystemService(NotificationManager::class.java)
+                        val fallbackNotification = createIncomingCallNotification(
+                            context = context,
+                            inviteId = inviteId,
+                            callerName = callerName,
+                            roomCode = roomCode,
+                            roomName = roomName,
+                            callMode = callMode,
+                            livekitWsUrl = livekitWsUrl,
+                            livekitToken = livekitToken
+                        )
+                        nm?.notify(NOTIFICATION_ID, fallbackNotification)
+                    }
+                }
             }
         }
 

@@ -30,6 +30,7 @@ class UserPreferencesRepository(context: Context) {
         val VIBRATE_ON_INCOMING = booleanPreferencesKey("vibrate_on_incoming")
         val CHAT_WALLPAPER_URI = stringPreferencesKey("chat_wallpaper_uri")
         val CHAT_MUSIC_URI = stringPreferencesKey("chat_music_uri")
+        val BACKGROUND_SETUP_PROMPT_SHOWN = booleanPreferencesKey("background_setup_prompt_shown")
     }
 
     val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
@@ -43,7 +44,8 @@ class UserPreferencesRepository(context: Context) {
             highVolumeRingtoneOverride = prefs[Keys.HIGH_VOLUME_RINGTONE] ?: true,
             vibrateOnIncoming = prefs[Keys.VIBRATE_ON_INCOMING] ?: true,
             chatWallpaperUri = prefs[Keys.CHAT_WALLPAPER_URI]?.takeIf { it.isNotBlank() },
-            chatMusicUri = prefs[Keys.CHAT_MUSIC_URI]?.takeIf { it.isNotBlank() }
+            chatMusicUri = prefs[Keys.CHAT_MUSIC_URI]?.takeIf { it.isNotBlank() },
+            backgroundSetupPromptShown = prefs[Keys.BACKGROUND_SETUP_PROMPT_SHOWN] ?: false
         )
     }
 
@@ -91,5 +93,9 @@ class UserPreferencesRepository(context: Context) {
             if (uri.isNullOrBlank()) it.remove(Keys.CHAT_MUSIC_URI)
             else it[Keys.CHAT_MUSIC_URI] = uri
         }
+    }
+
+    suspend fun setBackgroundSetupPromptShown(shown: Boolean) {
+        dataStore.edit { it[Keys.BACKGROUND_SETUP_PROMPT_SHOWN] = shown }
     }
 }
