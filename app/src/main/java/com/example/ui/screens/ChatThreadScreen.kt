@@ -50,8 +50,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import com.example.data.model.ChatMessage
 import com.example.data.model.UiState
+import com.example.ui.theme.LocalQuadCallColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +74,7 @@ fun ChatThreadScreen(
     val listState = rememberLazyListState()
     val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val extraColors = LocalQuadCallColors.current
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -262,9 +265,9 @@ fun ChatThreadScreen(
                                             bottomEnd = if (isMine) 4.dp else 16.dp
                                         ),
                                         color = if (isMine) {
-                                            MaterialTheme.colorScheme.primaryContainer
+                                            extraColors.outgoingBubble
                                         } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
+                                            extraColors.incomingBubble
                                         },
                                         modifier = Modifier.widthIn(max = 300.dp)
                                     ) {
@@ -278,7 +281,7 @@ fun ChatThreadScreen(
                                                 text = msg.text,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = if (isMine) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                    Color.White
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurface
                                                 }
@@ -286,7 +289,11 @@ fun ChatThreadScreen(
                                             Text(
                                                 text = timeText,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = if (isMine) {
+                                                    Color.White.copy(alpha = 0.78f)
+                                                } else {
+                                                    extraColors.mutedText
+                                                },
                                                 modifier = Modifier.align(Alignment.End)
                                             )
                                         }

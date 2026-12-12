@@ -78,7 +78,7 @@ sealed interface UiState<out T> {
 }
 
 data class AppPreferences(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val aiNoiseCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
     val opusCodecEnabled: Boolean = true,

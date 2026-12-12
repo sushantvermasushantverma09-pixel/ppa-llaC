@@ -32,7 +32,7 @@ class UserPreferencesRepository(context: Context) {
 
     val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
         AppPreferences(
-            themeMode = ThemeMode.fromString(prefs[Keys.THEME_MODE]),
+            themeMode = prefs[Keys.THEME_MODE]?.let { ThemeMode.fromString(it) } ?: ThemeMode.DARK,
             aiNoiseCancellation = prefs[Keys.AI_NOISE_CANCELLATION] ?: true,
             autoGainControl = prefs[Keys.AUTO_GAIN_CONTROL] ?: true,
             opusCodecEnabled = prefs[Keys.OPUS_CODEC_ENABLED] ?: true,

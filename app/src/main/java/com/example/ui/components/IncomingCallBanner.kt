@@ -51,11 +51,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
-import com.example.ui.theme.CallAnswerGreen
 import com.example.ui.theme.CallBannerEnd
 import com.example.ui.theme.CallBannerMid
 import com.example.ui.theme.CallBannerStart
-import com.example.ui.theme.CallDeclineRed
+import com.example.ui.theme.LocalQuadCallColors
 
 @Composable
 fun IncomingCallBanner(
@@ -75,6 +74,8 @@ fun IncomingCallBanner(
         ),
         label = "ringIconScale"
     )
+
+    val extraColors = LocalQuadCallColors.current
 
     AnimatedVisibility(
         visible = invite != null,
@@ -143,7 +144,7 @@ fun IncomingCallBanner(
                                 Text(
                                     text = "MAX-VOLUME RINGTONE OVERRIDE ACTIVE",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFA7F3D0)
+                                    color = Color(0xFFBAE6FD)
                                 )
                             }
                         }
@@ -156,7 +157,7 @@ fun IncomingCallBanner(
                         Button(
                             onClick = { onAnswer(invite) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CallAnswerGreen,
+                                containerColor = extraColors.answerGreen,
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(999.dp),
@@ -181,7 +182,7 @@ fun IncomingCallBanner(
                         Button(
                             onClick = { onDecline(invite) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CallDeclineRed,
+                                containerColor = extraColors.endCallRed,
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(999.dp),
