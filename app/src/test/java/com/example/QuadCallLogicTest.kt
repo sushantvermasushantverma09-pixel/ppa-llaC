@@ -8,11 +8,14 @@ import com.example.data.model.NetworkQuality
 import com.example.data.model.RoomStatus
 import com.example.data.model.SignalType
 import com.example.data.model.ThemeMode
+import com.example.rtc.CallAudioRoute
+import com.example.rtc.ConnectedEarbudsInfo
 import com.example.rtc.LiveKitAccessTokenGenerator
 import com.example.rtc.LiveKitConfig
 import com.example.rtc.LiveKitConfigStatus
 import com.example.rtc.RnnoiseAudioProcessor
 import com.example.rtc.prioritizeOpusInSdp
+import com.example.rtc.resolveAutoCallAudioRoute
 import com.example.rtc.resolveOpusProfile
 import com.example.util.PhoneNumberHelper
 import com.example.util.QrCodeHelper
@@ -348,6 +351,54 @@ class QuadCallLogicTest {
         assertFalse(processor.telemetry.value.isNativeActive)
         assertEquals(0L, processor.telemetry.value.framesProcessed)
         assertEquals(0f, processor.telemetry.value.vadProbability)
+    }
+
+    @Test
+    fun `auto call audio route chooses earbuds when connected and speakerphone when disconnected`() {
+        val withEarbuds = resolveAutoCallAudioRoute(
+            earbuds = ConnectedEarbudsInfo(
+                connected = true,
+                displayLabel = "OnePlus Buds",
+                isBluetooth = true
+            ),
+            manualSpeakerOverride = null
+        )
+        assertEquals(CallAudioRoute.EARBUDS, withEarbuds.route)
+        assertFalse(withEarbuds.speakerphoneOn)
+        assertTrue(withEarbuds.earbudsConnected)
+        assertEquals("OnePlus Buds", withEarbuds.activeLabel)
+
+        val blankEarbudName = resolveAutoCallAudioRoute(
+            earbuds = ConnectedEarbudsInfo(connected = true, displayLabel = "  ", isBluetooth = true),
+            manualSpeakerOverride = null
+        )
+        assertEquals(CallAudioRoute.EARBUDS, blankEarbudName.route)
+        assertEquals("Earbuds", blankEarbudName.activeLabel)
+
+        val noEarbuds = resolveAutoCallAudioRoute(
+            earbuds = ConnectedEarbudsInfo(connected = false),
+            manualSpeakerOverride = null
+        )
+        assertEquals(CallAudioRoute.SPEAKER, noEarbuds.route)
+        assertTrue(noEarbuds.speakerphoneOn)
+        assertFalse(noEarbuds.earbudsConnected)
+        assertEquals("Speaker", noEarbuds.activeLabel)
+
+        val forcedSpeakerWithEarbuds = resolveAutoCallAudioRoute(
+            earbuds = ConnectedEarbudsInfo(connected = true, displayLabel = "Earbuds", isBluetooth = true),
+            manualSpeakerOverride = true
+        )
+        assertEquals(CallAudioRoute.SPEAKER, forcedSpeakerWithEarbuds.route)
+        assertTrue(forcedSpeakerWithEarbuds.speakerphoneOn)
+        assertTrue(forcedSpeakerWithEarbuds.earbudsConnected)
+
+        val earpieceOverrideNoEarbuds = resolveAutoCallAudioRoute(
+            earbuds = ConnectedEarbudsInfo(connected = false),
+            manualSpeakerOverride = false
+        )
+        assertEquals(CallAudioRoute.EARPIECE, earpieceOverrideNoEarbuds.route)
+        assertFalse(earpieceOverrideNoEarbuds.speakerphoneOn)
+        assertEquals("Phone", earpieceOverrideNoEarbuds.activeLabel)
     }
 
     private fun base64UrlDecode(input: String): ByteArray {

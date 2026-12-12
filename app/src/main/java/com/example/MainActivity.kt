@@ -24,12 +24,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Card
@@ -89,7 +87,6 @@ import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.CallHistoryScreen
 import com.example.ui.screens.ChatThreadScreen
 import com.example.ui.screens.ChatsScreen
-import com.example.ui.screens.DialerKeypadScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.QuadCallTheme
 import com.example.ui.viewmodel.QuadCallViewModel
@@ -105,9 +102,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data object ChatsRoute
-
-@Serializable
-data object KeypadRoute
 
 @Serializable
 data object SettingsRoute
@@ -403,7 +397,7 @@ private fun AuthenticatedQuadCallApp(
         }
     }
 
-    // Exact 4-tab order: 1) Chats, 2) Keypad, 3) Settings, 4) Call History
+    // 3-tab order: 1) Chats, 2) Settings, 3) Call History
     val destinations = remember {
         listOf(
             TopLevelDestination(
@@ -412,13 +406,6 @@ private fun AuthenticatedQuadCallApp(
                 selectedIcon = Icons.AutoMirrored.Rounded.Chat,
                 unselectedIcon = Icons.AutoMirrored.Outlined.Chat,
                 testTag = "nav_chats"
-            ),
-            TopLevelDestination(
-                route = KeypadRoute,
-                labelRes = R.string.nav_keypad,
-                selectedIcon = Icons.Rounded.Dialpad,
-                unselectedIcon = Icons.Outlined.Dialpad,
-                testTag = "nav_keypad"
             ),
             TopLevelDestination(
                 route = SettingsRoute,
@@ -446,7 +433,6 @@ private fun AuthenticatedQuadCallApp(
                     destinations.forEach { dest ->
                         val selected = when (dest.route) {
                             is ChatsRoute -> currentDestination?.hasRoute<ChatsRoute>() == true
-                            is KeypadRoute -> currentDestination?.hasRoute<KeypadRoute>() == true
                             is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
                             is CallHistoryRoute -> currentDestination?.hasRoute<CallHistoryRoute>() == true
                             else -> false
@@ -637,22 +623,6 @@ private fun AuthenticatedQuadCallApp(
                             },
                             onSendMessage = { text ->
                                 viewModel.sendChatMessage(route.peerUid, text)
-                            }
-                        )
-                    }
-
-                    composable<KeypadRoute> {
-                        DialerKeypadScreen(
-                            contactsState = contactsState,
-                            onDialInput = { input, mode ->
-                                viewModel.dialFromKeypad(input, mode) { roomCode ->
-                                    navController.navigate(ActiveCallRoute(roomCode)) {
-                                        launchSingleTop = true
-                                    }
-                                }
-                            },
-                            onToggleMuteShortcut = {
-                                viewModel.toggleLocalMute()
                             }
                         )
                     }

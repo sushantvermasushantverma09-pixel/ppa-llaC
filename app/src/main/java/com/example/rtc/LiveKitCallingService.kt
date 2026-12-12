@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.util.Log
 import com.example.data.model.NetworkQuality
+import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.AudioOptions
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
@@ -43,6 +44,8 @@ data class LiveKitCallingState(
     val connectedPeerUids: Set<String> = emptySet(),
     val currentNetworkQuality: NetworkQuality = NetworkQuality.GOOD,
     val speakerphoneOn: Boolean = true,
+    val earbudsConnected: Boolean = false,
+    val activeAudioRouteLabel: String = "Speaker",
     val aiNoiseCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
     val opusCodecEnabled: Boolean = true,
@@ -62,9 +65,11 @@ class LiveKitCallingService(context: Context) {
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val rnnoiseProcessor = RnnoiseAudioProcessor()
+    private val audioRouter = CallAudioRouter(appContext)
 
     private var room: Room? = null
     private var audioHandler: AudioSwitchHandler? = null
+    private var audioDeviceChangeListener: ((List<AudioDevice>, AudioDevice?) -> Unit)? = null
     private var eventsJob: Job? = null
     private var telemetryJob: Job? = null
     private var activeRoomCode: String? = null
@@ -136,6 +141,17 @@ class LiveKitCallingService(context: Context) {
             currentLowData = lowData
             hadRemoteParticipant = false
             val opusProfile = resolveOpusProfile(opusCodec, lowData)
+            audioRouter.start { routeState, _ ->
+                _state.update {
+                    it.copy(
+                        speakerphoneOn = routeState.speakerphoneOn,
+                        earbudsConnected = routeState.earbudsConnected,
+                        activeAudioRouteLabel = routeState.activeLabel
+                    )
+                }
+                syncAudioSwitchSelection(routeState)
+            }
+            val initialRoute = audioRouter.routeState.value
             _state.update {
                 it.copy(
                     configStatus = status,
@@ -143,7 +159,9 @@ class LiveKitCallingService(context: Context) {
                     isConnecting = true,
                     isConnected = false,
                     currentNetworkQuality = if (lowData) NetworkQuality.LOW_DATA else NetworkQuality.GOOD,
-                    speakerphoneOn = true,
+                    speakerphoneOn = initialRoute.speakerphoneOn,
+                    earbudsConnected = initialRoute.earbudsConnected,
+                    activeAudioRouteLabel = initialRoute.activeLabel,
                     aiNoiseCancellation = aiNoiseCancellation,
                     autoGainControl = autoGainControl,
                     opusCodecEnabled = opusProfile.enabled,
@@ -154,8 +172,6 @@ class LiveKitCallingService(context: Context) {
                     lastError = null
                 )
             }
-
-            configureAudioRouting(speakerOn = true)
 
             val audioCaptureDefaults = LocalAudioTrackOptions(
                 noiseSuppression = aiNoiseCancellation,
@@ -175,7 +191,24 @@ class LiveKitCallingService(context: Context) {
             )
             val switchHandler = AudioSwitchHandler(appContext).apply {
                 audioMode = AudioManager.MODE_IN_COMMUNICATION
+                preferredDeviceList = listOf(
+                    AudioDevice.BluetoothHeadset::class.java,
+                    AudioDevice.WiredHeadset::class.java,
+                    AudioDevice.Speakerphone::class.java,
+                    AudioDevice.Earpiece::class.java
+                )
             }
+            val listener: (List<AudioDevice>, AudioDevice?) -> Unit = { devices, selected ->
+                val handlerHasEarbuds = devices.any {
+                    it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset
+                }
+                if (handlerHasEarbuds != audioRouter.routeState.value.earbudsConnected) {
+                    audioRouter.refreshFromHardware()
+                }
+                syncAudioSwitchSelection(audioRouter.routeState.value, selected)
+            }
+            audioDeviceChangeListener = listener
+            switchHandler.registerAudioDeviceChangeListener(listener)
             audioHandler = switchHandler
             val overrides = LiveKitOverrides(
                 audioOptions = AudioOptions(
@@ -275,8 +308,13 @@ class LiveKitCallingService(context: Context) {
     }
 
     fun setSpeakerphone(enabled: Boolean) {
-        configureAudioRouting(enabled)
-        _state.update { it.copy(speakerphoneOn = enabled) }
+        audioRouter.setSpeakerphone(enabled)
+        syncAudioSwitchSelection(audioRouter.routeState.value)
+    }
+
+    fun toggleAudioRoute() {
+        val next = audioRouter.toggleSpeakerphone()
+        syncAudioSwitchSelection(next)
     }
 
     fun updateLowData(lowData: Boolean) {
@@ -354,14 +392,14 @@ class LiveKitCallingService(context: Context) {
             runCatching { activeRoom.disconnect() }
             runCatching { activeRoom.release() }
         }
+        audioDeviceChangeListener?.let { listener ->
+            runCatching { audioHandler?.unregisterAudioDeviceChangeListener(listener) }
+        }
+        audioDeviceChangeListener = null
         runCatching { audioHandler?.stop() }
         audioHandler = null
         hadRemoteParticipant = false
-        runCatching {
-            audioManager.mode = AudioManager.MODE_NORMAL
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-        }
+        audioRouter.stop()
         rnnoiseProcessor.release()
         val opusProfile = resolveOpusProfile(currentOpusEnabled, currentLowData)
         _state.update {
@@ -499,11 +537,23 @@ class LiveKitCallingService(context: Context) {
         }
     }
 
-    private fun configureAudioRouting(speakerOn: Boolean) {
-        runCatching {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = speakerOn
+    private fun syncAudioSwitchSelection(
+        target: CallAudioRouteState,
+        currentSelected: AudioDevice? = audioHandler?.selectedAudioDevice
+    ) {
+        val handler = audioHandler ?: return
+        val available = handler.availableAudioDevices
+        if (available.isEmpty()) return
+
+        val desired = when (target.route) {
+            CallAudioRoute.EARBUDS -> available.firstOrNull { it is AudioDevice.BluetoothHeadset }
+                ?: available.firstOrNull { it is AudioDevice.WiredHeadset }
+            CallAudioRoute.SPEAKER -> available.firstOrNull { it is AudioDevice.Speakerphone }
+            CallAudioRoute.EARPIECE -> available.firstOrNull { it is AudioDevice.Earpiece }
+        }
+
+        if (desired != null && desired != currentSelected) {
+            runCatching { handler.selectDevice(desired) }
         }
     }
 

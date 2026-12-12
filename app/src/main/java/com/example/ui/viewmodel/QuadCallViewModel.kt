@@ -232,6 +232,39 @@ class QuadCallViewModel(
         observeIncomingAlertSideEffects()
         observeNotificationActionBus()
         observeRnnoiseTelemetry()
+        observeAudioRouteNotifications()
+    }
+
+    private fun observeAudioRouteNotifications() {
+        var wasActive = false
+        var prevEarbuds: Boolean? = null
+        viewModelScope.launch {
+            combine(
+                liveKitCallingService.state,
+                rtcEngine.state
+            ) { lk, rtc ->
+                val active = lk.isActive || rtc.isInitialized
+                val earbuds = if (lk.isActive) lk.earbudsConnected else rtc.earbudsConnected
+                val label = if (lk.isActive) lk.activeAudioRouteLabel else rtc.activeAudioRouteLabel
+                Triple(active, earbuds, label)
+            }.collectLatest { (active, earbuds, label) ->
+                if (!active) {
+                    wasActive = false
+                    prevEarbuds = null
+                    return@collectLatest
+                }
+                if (wasActive && prevEarbuds != null && prevEarbuds != earbuds) {
+                    val msg = if (earbuds) {
+                        "Audio switched to $label"
+                    } else {
+                        "Earbuds disconnected • Speaker On"
+                    }
+                    _toastEvents.tryEmit(msg)
+                }
+                wasActive = true
+                prevEarbuds = earbuds
+            }
+        }
     }
 
     private fun observeRnnoiseTelemetry() {
@@ -718,60 +751,6 @@ class QuadCallViewModel(
         }
     }
 
-    fun dialFromKeypad(
-        rawDigits: String,
-        callMode: CallMode,
-        onRoomReady: (String) -> Unit
-    ) {
-        val cleaned = rawDigits.trim()
-        val digitsOnly = cleaned.filter { it.isDigit() }
-        if (digitsOnly.isEmpty()) {
-            _toastEvents.tryEmit("Enter a 6-digit QuadCall code or phone number")
-            return
-        }
-
-        if (digitsOnly.length == 1) {
-            val slot = digitsOnly.toLongOrNull()
-            val match = (contacts.value as? UiState.Success)?.data
-                ?.firstOrNull { it.speedDialSlot == slot }
-            if (match != null) {
-                startDirectCall(match.contactUid, match.displayName, callMode, onRoomReady)
-                return
-            }
-        }
-
-        if (digitsOnly.length == 6 && !cleaned.startsWith("+")) {
-            dialFriendByCode(digitsOnly, callMode, onRoomReady)
-            return
-        }
-
-        viewModelScope.launch {
-            val iso = PhoneNumberHelper.resolveDefaultCountryIso(appContext)
-            val phoneMatch = repository.lookupByPhoneNumber(cleaned, iso).getOrNull()
-            if (phoneMatch == null) {
-                _toastEvents.tryEmit("No QuadCall account found for $cleaned")
-                return@launch
-            }
-            startDirectCall(phoneMatch.ownerUid, phoneMatch.displayName, callMode, onRoomReady)
-        }
-    }
-
-    fun dialFriendByCode(dialCode: String, callMode: CallMode, onRoomReady: (String) -> Unit) {
-        viewModelScope.launch {
-            val lookup = repository.lookupByDialCode(dialCode)
-            val target = lookup.getOrNull()
-            if (target == null) {
-                _toastEvents.tryEmit("No QuadCall user found for dial code $dialCode")
-                return@launch
-            }
-            if (target.ownerUid == currentUserId) {
-                _toastEvents.tryEmit("Cannot dial your own code")
-                return@launch
-            }
-            startDirectCall(target.ownerUid, target.displayName, callMode, onRoomReady)
-        }
-    }
-
     fun ringContactInActiveRoom(contact: ContactEntry) {
         val room = _activeCallState.value.room ?: return
         if (room.participantUids.size >= 4) {
@@ -1051,11 +1030,9 @@ class QuadCallViewModel(
 
     fun toggleSpeakerphone() {
         if (liveKitCallingService.state.value.isActive) {
-            val next = !liveKitCallingService.state.value.speakerphoneOn
-            liveKitCallingService.setSpeakerphone(next)
+            liveKitCallingService.toggleAudioRoute()
         } else {
-            val next = !rtcEngine.state.value.speakerphoneOn
-            rtcEngine.setSpeakerphone(next)
+            rtcEngine.toggleAudioRoute()
         }
     }
 

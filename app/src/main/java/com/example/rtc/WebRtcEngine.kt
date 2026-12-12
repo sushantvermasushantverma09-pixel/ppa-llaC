@@ -1,7 +1,6 @@
 package com.example.rtc
 
 import android.content.Context
-import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
@@ -43,6 +42,8 @@ data class RtcEngineState(
     val currentNetworkQuality: NetworkQuality = NetworkQuality.GOOD,
     val estimatedBitrateKbps: Int = 650,
     val speakerphoneOn: Boolean = true,
+    val earbudsConnected: Boolean = false,
+    val activeAudioRouteLabel: String = "Speaker",
     val isFrontCamera: Boolean = true,
     val aiNoiseCancellationActive: Boolean = true,
     val autoGainControlActive: Boolean = true,
@@ -55,8 +56,8 @@ class WebRtcEngine(
     private val onSignalToSend: (toUid: String, type: SignalType, payload: String, sdpMid: String?, sdpMLineIndex: Int?) -> Unit
 ) {
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val audioRouter = CallAudioRouter(appContext)
 
     val eglBase: EglBase = EglBase.create()
 
@@ -133,7 +134,16 @@ class WebRtcEngine(
         opusCodecEnabled = opusCodec
         isVideoEnabled = enableVideo && hasCameraPermission
 
-        configureAudioRouting(speakerOn = true)
+        audioRouter.start { routeState, _ ->
+            _state.update {
+                it.copy(
+                    speakerphoneOn = routeState.speakerphoneOn,
+                    earbudsConnected = routeState.earbudsConnected,
+                    activeAudioRouteLabel = routeState.activeLabel
+                )
+            }
+        }
+        val initialRoute = audioRouter.routeState.value
 
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(appContext)
@@ -172,7 +182,9 @@ class WebRtcEngine(
                 localVideoTrack = if (isVideoEnabled) localVideoTrack else null,
                 currentNetworkQuality = initialQuality,
                 estimatedBitrateKbps = initialQuality.targetBitrateBps / 1000,
-                speakerphoneOn = true,
+                speakerphoneOn = initialRoute.speakerphoneOn,
+                earbudsConnected = initialRoute.earbudsConnected,
+                activeAudioRouteLabel = initialRoute.activeLabel,
                 aiNoiseCancellationActive = aiNoiseCancellation,
                 autoGainControlActive = autoGainControl,
                 opusCodecActive = opusCodec,
@@ -459,8 +471,11 @@ class WebRtcEngine(
     }
 
     fun setSpeakerphone(enabled: Boolean) {
-        configureAudioRouting(enabled)
-        _state.update { it.copy(speakerphoneOn = enabled) }
+        audioRouter.setSpeakerphone(enabled)
+    }
+
+    fun toggleAudioRoute() {
+        audioRouter.toggleSpeakerphone()
     }
 
     fun updateAdaptiveAndLowData(lowData: Boolean) {
@@ -584,14 +599,6 @@ class WebRtcEngine(
         NetworkQuality.LOW_DATA -> Triple(320, 240, 15)
     }
 
-    private fun configureAudioRouting(speakerOn: Boolean) {
-        runCatching {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = speakerOn
-        }
-    }
-
     private fun closePeerConnection(peerUid: String) {
         peerConnections.remove(peerUid)?.close()
         remoteAudioTracks.remove(peerUid)
@@ -625,11 +632,7 @@ class WebRtcEngine(
         audioDeviceModule = null
         runCatching { peerConnectionFactory?.dispose() }
         peerConnectionFactory = null
-        runCatching {
-            audioManager.mode = AudioManager.MODE_NORMAL
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
-        }
+        audioRouter.stop()
         _state.value = RtcEngineState()
     }
 

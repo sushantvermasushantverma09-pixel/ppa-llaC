@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -169,6 +170,12 @@ fun ActiveCallScreen(
         val needed = buildList {
             if (!checkMic()) add(Manifest.permission.RECORD_AUDIO)
             if (!checkCam()) add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
@@ -215,6 +222,21 @@ fun ActiveCallScreen(
         liveKitState.speakerphoneOn
     } else {
         rtcState.speakerphoneOn
+    }
+    val effectiveEarbudsConnected = if (liveKitState.isActive) {
+        liveKitState.earbudsConnected
+    } else {
+        rtcState.earbudsConnected
+    }
+    val effectiveAudioRouteLabel = if (liveKitState.isActive) {
+        liveKitState.activeAudioRouteLabel
+    } else {
+        rtcState.activeAudioRouteLabel
+    }
+    val audioRouteIcon = when {
+        !effectiveSpeakerphoneOn && effectiveEarbudsConnected -> Icons.Rounded.Headphones
+        effectiveSpeakerphoneOn -> Icons.AutoMirrored.Rounded.VolumeUp
+        else -> Icons.Rounded.Hearing
     }
     val effectiveConnectedPeers = if (liveKitState.isActive) {
         liveKitState.connectedPeerUids
@@ -423,6 +445,13 @@ fun ActiveCallScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AudioTelemetryChip(
+                    selected = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
+                    label = effectiveAudioRouteLabel,
+                    icon = audioRouteIcon,
+                    onClick = onToggleSpeaker,
+                    modifier = Modifier.testTag("call_audio_route_chip")
+                )
+                AudioTelemetryChip(
                     selected = preferences.aiNoiseCancellation,
                     label = when {
                         !preferences.aiNoiseCancellation -> stringResource(R.string.rnnoise_chip_off)
@@ -587,9 +616,13 @@ fun ActiveCallScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             CallControlButton(
-                icon = if (effectiveSpeakerphoneOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.Hearing,
-                label = "Audio",
-                isActive = effectiveSpeakerphoneOn,
+                icon = audioRouteIcon,
+                label = when {
+                    !effectiveSpeakerphoneOn && effectiveEarbudsConnected -> stringResource(R.string.audio_route_earbuds)
+                    effectiveSpeakerphoneOn -> stringResource(R.string.audio_route_speaker)
+                    else -> stringResource(R.string.audio_route_phone)
+                },
+                isActive = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
                 onClick = onToggleSpeaker,
                 modifier = Modifier.testTag("call_speaker_button")
             )
