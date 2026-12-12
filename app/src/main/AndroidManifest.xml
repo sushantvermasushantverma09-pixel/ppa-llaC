@@ -81,6 +81,14 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|microphone|camera" />
 
+        <service
+            android:name=".service.QuadCallFirebaseService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".service.CallActionReceiver"
             android:exported="false" />

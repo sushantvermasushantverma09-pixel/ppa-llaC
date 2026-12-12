@@ -48,6 +48,7 @@ service cloud.firestore {
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() >= 7 && data.phoneNumber.size() <= 20)) &&
              (!('phoneHash' in data) || isValidPhoneHash(data.phoneHash)) &&
+             (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() >= 10 && data.fcmToken.size() <= 512)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -155,7 +156,7 @@ service cloud.firestore {
                        isValidId(userId) &&
                        request.auth.uid == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'dialCode', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'fcmToken', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -164,7 +165,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidUserProfile(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'dialCode', 'photoUrl', 'phoneNumber', 'phoneHash', 'fcmToken', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 

@@ -101,6 +101,7 @@ data class UserProfile(
     val photoUrl: String? = null,
     val phoneNumber: String? = null,
     val phoneHash: String? = null,
+    val fcmToken: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )

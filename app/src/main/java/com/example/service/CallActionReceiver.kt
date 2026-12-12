@@ -27,6 +27,8 @@ class CallActionReceiver : BroadcastReceiver() {
         val inviteId = intent.getStringExtra(CallNotificationService.EXTRA_INVITE_ID).orEmpty()
         val roomCode = intent.getStringExtra(CallNotificationService.EXTRA_ROOM_CODE).orEmpty()
         val callMode = intent.getStringExtra(CallNotificationService.EXTRA_CALL_MODE) ?: "VIDEO"
+        val livekitWsUrl = intent.getStringExtra(CallNotificationService.EXTRA_LIVEKIT_WS_URL).orEmpty()
+        val livekitToken = intent.getStringExtra(CallNotificationService.EXTRA_LIVEKIT_TOKEN).orEmpty()
 
         when (intent.action) {
             CallNotificationService.ACTION_ANSWER_CALL -> {
@@ -38,6 +40,12 @@ class CallActionReceiver : BroadcastReceiver() {
                     putExtra(CallNotificationService.EXTRA_INVITE_ID, inviteId)
                     putExtra(CallNotificationService.EXTRA_ROOM_CODE, roomCode)
                     putExtra(CallNotificationService.EXTRA_CALL_MODE, callMode)
+                    if (livekitWsUrl.isNotBlank()) {
+                        putExtra(CallNotificationService.EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                    }
+                    if (livekitToken.isNotBlank()) {
+                        putExtra(CallNotificationService.EXTRA_LIVEKIT_TOKEN, livekitToken)
+                    }
                 }
                 context.startActivity(launchIntent)
             }

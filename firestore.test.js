@@ -73,6 +73,19 @@ test("User profile & contacts isolate PII to owner and block cross-user access",
     })
   );
 
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fcmToken: "fcm_valid_registration_token_12345",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fcmToken: "short",
+      updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+
   // Cross-user PII read/write rejected
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
@@ -373,8 +386,11 @@ test("Chat messages isolate 1:1 conversations to participants and validate sende
       .get()
   );
   await assertFails(
+    eveDb.collection("chats").doc(chatId).collection("messages").get()
+  );
+  await assertFails(
     eveDb.collection("chats").doc(chatId).collection("messages")
-      .where("participantUids", "array-contains", EVE_UID)
+      .where("participantUids", "array-contains", BOB_UID)
       .get()
   );
   await assertFails(

@@ -39,6 +39,8 @@ class CallNotificationService : Service() {
                 val roomCode = intent.getStringExtra(EXTRA_ROOM_CODE).orEmpty()
                 val roomName = intent.getStringExtra(EXTRA_ROOM_NAME) ?: "4-Person Room"
                 val callMode = intent.getStringExtra(EXTRA_CALL_MODE) ?: "VIDEO"
+                val livekitWsUrl = intent.getStringExtra(EXTRA_LIVEKIT_WS_URL).orEmpty()
+                val livekitToken = intent.getStringExtra(EXTRA_LIVEKIT_TOKEN).orEmpty()
                 val highVolume = intent.getBooleanExtra(EXTRA_HIGH_VOLUME, true)
                 val vibrate = intent.getBooleanExtra(EXTRA_VIBRATE, true)
 
@@ -47,7 +49,9 @@ class CallNotificationService : Service() {
                     callerName = callerName,
                     roomCode = roomCode,
                     roomName = roomName,
-                    callMode = callMode
+                    callMode = callMode,
+                    livekitWsUrl = livekitWsUrl,
+                    livekitToken = livekitToken
                 )
                 startForegroundSafe(notification, includeCaptureTypes = false)
                 ringtoneController.startRinging(highVolumeOverride = highVolume, vibrate = vibrate)
@@ -65,12 +69,9 @@ class CallNotificationService : Service() {
                 val notification = buildOngoingCallNotification(roomCode, roomName, transportLabel)
                 startForegroundSafe(notification, includeCaptureTypes = true)
             }
-            ACTION_STOP_RINGTONE -> {
-                ringtoneController.stopRinging()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-            ACTION_STOP_SERVICE -> {
+            ACTION_STOP_RINGTONE,
+            ACTION_STOP_SERVICE,
+            ACTION_DECLINE_CALL -> {
                 ringtoneController.stopRinging()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -107,7 +108,9 @@ class CallNotificationService : Service() {
         callerName: String,
         roomCode: String,
         roomName: String,
-        callMode: String
+        callMode: String,
+        livekitWsUrl: String = "",
+        livekitToken: String = ""
     ): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
@@ -117,6 +120,8 @@ class CallNotificationService : Service() {
                 putExtra(EXTRA_INVITE_ID, inviteId)
                 putExtra(EXTRA_ROOM_CODE, roomCode)
                 putExtra(EXTRA_CALL_MODE, callMode)
+                if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -129,6 +134,8 @@ class CallNotificationService : Service() {
                 putExtra(EXTRA_INVITE_ID, inviteId)
                 putExtra(EXTRA_ROOM_CODE, roomCode)
                 putExtra(EXTRA_CALL_MODE, callMode)
+                if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -267,6 +274,8 @@ class CallNotificationService : Service() {
         const val EXTRA_HIGH_VOLUME = "extra_high_volume"
         const val EXTRA_VIBRATE = "extra_vibrate"
         const val EXTRA_TRANSPORT_LABEL = "extra_transport_label"
+        const val EXTRA_LIVEKIT_WS_URL = "extra_livekit_ws_url"
+        const val EXTRA_LIVEKIT_TOKEN = "extra_livekit_token"
 
         fun startIncomingCallAlert(
             context: Context,
@@ -276,7 +285,9 @@ class CallNotificationService : Service() {
             roomName: String,
             callMode: String,
             highVolumeOverride: Boolean,
-            vibrate: Boolean
+            vibrate: Boolean,
+            livekitWsUrl: String = "",
+            livekitToken: String = ""
         ) {
             val intent = Intent(context, CallNotificationService::class.java).apply {
                 action = ACTION_START_INCOMING
@@ -287,6 +298,8 @@ class CallNotificationService : Service() {
                 putExtra(EXTRA_CALL_MODE, callMode)
                 putExtra(EXTRA_HIGH_VOLUME, highVolumeOverride)
                 putExtra(EXTRA_VIBRATE, vibrate)
+                if (livekitWsUrl.isNotBlank()) putExtra(EXTRA_LIVEKIT_WS_URL, livekitWsUrl)
+                if (livekitToken.isNotBlank()) putExtra(EXTRA_LIVEKIT_TOKEN, livekitToken)
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)

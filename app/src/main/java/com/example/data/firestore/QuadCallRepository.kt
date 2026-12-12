@@ -201,6 +201,35 @@ class QuadCallRepository(
         }
     }
 
+    suspend fun updateFcmToken(token: String): Result<Unit> {
+        val cleanToken = token.trim()
+        if (cleanToken.length < 10) {
+            return Result.failure(IllegalArgumentException("Invalid FCM token"))
+        }
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("User not signed in"))
+        val userPath = "users/$uid"
+        return try {
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                ensureUserProfile()
+            }
+            docRef.update(
+                mapOf(
+                    "fcmToken" to cleanToken.take(512),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, userPath)
+            Result.failure(e)
+        }
+    }
+
     private suspend fun ensureDialCodeRegistered(
         uid: String,
         displayName: String,

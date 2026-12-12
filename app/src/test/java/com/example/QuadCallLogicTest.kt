@@ -17,6 +17,8 @@ import com.example.rtc.RnnoiseAudioProcessor
 import com.example.rtc.prioritizeOpusInSdp
 import com.example.rtc.resolveAutoCallAudioRoute
 import com.example.rtc.resolveOpusProfile
+import com.example.service.FcmCallEvent
+import com.example.service.FcmCallPayloadParser
 import com.example.util.PhoneNumberHelper
 import com.example.util.QrCodeHelper
 import com.example.util.WhatsAppInviteHelper
@@ -399,6 +401,42 @@ class QuadCallLogicTest {
         assertEquals(CallAudioRoute.EARPIECE, earpieceOverrideNoEarbuds.route)
         assertFalse(earpieceOverrideNoEarbuds.speakerphoneOn)
         assertEquals("Phone", earpieceOverrideNoEarbuds.activeLabel)
+    }
+
+    @Test
+    fun `fcm call payload parser handles incoming call with video and room code or livekit fields`() {
+        val videoCall = FcmCallPayloadParser.parse(
+            mapOf(
+                "type" to "incoming_call",
+                "caller_name" to "Aarav",
+                "room_code" to "482910",
+                "invite_id" to "inv_99",
+                "is_video" to "true",
+                "livekit_ws_url" to "wss://quadcall.livekit.cloud",
+                "livekit_token" to "jwt_token_value"
+            )
+        ) as FcmCallEvent.IncomingCall
+
+        assertEquals("Aarav", videoCall.callerName)
+        assertEquals("482910", videoCall.roomCode)
+        assertEquals("inv_99", videoCall.inviteId)
+        assertEquals("VIDEO", videoCall.callMode)
+        assertEquals("wss://quadcall.livekit.cloud", videoCall.livekitWsUrl)
+        assertEquals("jwt_token_value", videoCall.livekitToken)
+
+        val cancelCall = FcmCallPayloadParser.parse(
+            mapOf(
+                "type" to "cancel_call",
+                "invite_id" to "inv_99",
+                "room_code" to "482910"
+            )
+        ) as FcmCallEvent.CancelCall
+
+        assertEquals("inv_99", cancelCall.inviteId)
+        assertEquals("482910", cancelCall.roomCode)
+
+        assertNull(FcmCallPayloadParser.parse(emptyMap()))
+        assertNull(FcmCallPayloadParser.parse(mapOf("type" to "unknown_event")))
     }
 
     private fun base64UrlDecode(input: String): ByteArray {

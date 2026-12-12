@@ -40,7 +40,9 @@ import com.example.util.PhoneNumberHelper
 import com.example.util.PhonebookContactsHelper
 import com.example.util.WhatsAppInviteHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlin.random.Random
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -225,6 +227,7 @@ class QuadCallViewModel(
             repository.ensureUserProfile().onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Failed to sync user profile")
             }
+            syncFcmRegistrationToken()
             if (_hasContactsPermission.value) {
                 syncPhonebookContacts(granted = true)
             }
@@ -233,6 +236,20 @@ class QuadCallViewModel(
         observeNotificationActionBus()
         observeRnnoiseTelemetry()
         observeAudioRouteNotifications()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun syncFcmRegistrationToken() {
+        viewModelScope.launch {
+            runCatching {
+                val token = FirebaseMessaging.getInstance().token.await()
+                if (token.isNotBlank()) {
+                    repository.updateFcmToken(token)
+                }
+            }.onFailure { err ->
+                Log.d("QuadCallViewModel", "FCM token unavailable yet: ${err.localizedMessage}")
+            }
+        }
     }
 
     private fun observeAudioRouteNotifications() {

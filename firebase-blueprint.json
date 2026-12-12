@@ -12,6 +12,7 @@
         "photoUrl": { "type": "string", "description": "Optional profile photo URL" },
         "phoneNumber": { "type": "string", "description": "Private E.164 phone number of owner" },
         "phoneHash": { "type": "string", "description": "SHA-256 hex digest of normalized E.164 phone number" },
+        "fcmToken": { "type": "string", "description": "Private Firebase Cloud Messaging push notification token" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },

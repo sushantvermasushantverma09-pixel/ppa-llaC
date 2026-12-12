@@ -1,0 +1,50 @@
+package com.quadcall.app.service
+
+import android.content.Intent
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+
+class QuadCallFirebaseService : FirebaseMessagingService() {
+
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        Log.d("QuadCallFCM", "New FCM Token: $token")
+        // Save or send this token to your backend/Firestore mapped to the user's phone number
+    }
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        super.onMessageReceived(remoteMessage)
+
+        val data = remoteMessage.data
+        if (data.isEmpty()) return
+
+        when (data["type"]) {
+            "incoming_call" -> {
+                val callerName = data["caller_name"] ?: "Group Call"
+                val wsUrl = data["livekit_ws_url"] ?: ""
+                val livekitToken = data["livekit_token"] ?: ""
+                val isVideo = data["is_video"] == "true"
+
+                val serviceIntent = Intent(this, IncomingCallService::class.java).apply {
+                    putExtra("PEER_NAME", callerName)
+                    putExtra("LIVEKIT_WS_URL", wsUrl)
+                    putExtra("LIVEKIT_TOKEN", livekitToken)
+                    putExtra("IS_VIDEO_CALL", isVideo)
+                }
+
+                // Wakes the device and launches the colorful notification + high-volume ringtone
+                ContextCompat.startForegroundService(this, serviceIntent)
+            }
+
+            "cancel_call" -> {
+                // Stop ringtone and dismiss notification if caller hangs up
+                val stopIntent = Intent(this, IncomingCallService::class.java).apply {
+                    action = IncomingCallService.ACTION_DECLINE
+                }
+                startService(stopIntent)
+            }
+        }
+    }
+}
