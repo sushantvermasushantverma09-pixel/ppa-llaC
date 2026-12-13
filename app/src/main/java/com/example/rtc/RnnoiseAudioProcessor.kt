@@ -90,9 +90,10 @@ class RnnoiseAudioProcessor(
             60, 68, 77, 87, 98, 110, 124, 140, 157, 176, 198, 223, 251, 282, 317, 356, 400,
         )
 
-        // Exact Xiph RNNoise v0.2 HPF biquad coefficients from src/denoise.c
-        private val A_HP = doubleArrayOf(-1.99599, 0.99600)
-        private val B_HP = doubleArrayOf(-2.0, 1.0)
+        // 2nd-order Butterworth High-Pass Filter at 135 Hz (48 kHz) to eliminate table thuds,
+        // pickup/setdown chassis booms, and wind rumble while keeping vocal pitch intact.
+        private val A_HP = doubleArrayOf(-1.9750099, 0.9753185)
+        private val B_HP = doubleArrayOf(0.9875821, -1.9751642, 0.9875821)
 
         // Vorbis half-window from src/dump_rnnoise_tables.c
         private val HALF_WINDOW = FloatArray(FRAME_SIZE) { i ->
@@ -105,6 +106,9 @@ class RnnoiseAudioProcessor(
 
     @Volatile
     private var enabled: Boolean = true
+
+    @Volatile
+    private var balancedPreGain: Float = 0.80f
 
     private var sampleRateHz: Int = TARGET_SAMPLE_RATE_HZ
     private var numChannels: Int = 1
@@ -137,6 +141,10 @@ class RnnoiseAudioProcessor(
     private val noiseFloor = FloatArray(NB_BANDS) { 1e4f }
     private var noiseInitialized = false
     private var smoothedVad = 0f
+    private var speechHangoverFrames = 0
+    private var speechOnsetStreak = 0
+    private var prevNonSpeechEnergy = 0f
+    private var dspFrameCount = 0L
 
     // Reusable DSP scratch buffers (guarded by lock)
     private val hpOut = FloatArray(FRAME_SIZE)
@@ -146,13 +154,23 @@ class RnnoiseAudioProcessor(
     private val fftReal = FloatArray(WINDOW_SIZE)
     private val fftImag = FloatArray(WINDOW_SIZE)
     private val bandE = FloatArray(NB_BANDS)
+    private val bandSortScratch = FloatArray(NB_BANDS)
     private val bandGain = FloatArray(NB_BANDS)
     private val binGain = FloatArray(FREQ_SIZE)
+    private val bandSumScratch = FloatArray(NB_BANDS + 2)
+    private var monoInScratch = FloatArray(FRAME_SIZE * 2)
+    private var in48kScratch = FloatArray(FRAME_SIZE * 2)
+    private var out48kScratch = FloatArray(FRAME_SIZE * 2)
+    private var monoOutScratch = FloatArray(FRAME_SIZE * 2)
     private val mixedRadix960 = MixedRadix960Fft()
 
     override fun isEnabled(): Boolean = enabled
 
     override fun getName(): String = "RNNoise-v0.2"
+
+    fun setBalancedPreGain(gain: Float) {
+        balancedPreGain = gain.coerceIn(0.45f, 1.0f)
+    }
 
     fun setEnabled(enabled: Boolean) {
         synchronized(lock) {
@@ -235,7 +253,11 @@ class RnnoiseAudioProcessor(
             if (monoCount <= 0) return
 
             buffer.order(ByteOrder.LITTLE_ENDIAN)
-            val monoIn = FloatArray(monoCount)
+            if (monoInScratch.size < monoCount) {
+                monoInScratch = FloatArray(monoCount)
+                monoOutScratch = FloatArray(monoCount)
+            }
+            val monoIn = monoInScratch
             var readIdx = startPos
             for (i in 0 until monoCount) {
                 var sum = 0f
@@ -253,14 +275,18 @@ class RnnoiseAudioProcessor(
                 max(1, ((monoCount.toLong() * TARGET_SAMPLE_RATE_HZ) / rate).toInt())
             }
 
-            val in48k = FloatArray(resampledCount)
+            if (in48kScratch.size < resampledCount) {
+                in48kScratch = FloatArray(resampledCount)
+                out48kScratch = FloatArray(resampledCount)
+            }
+            val in48k = in48kScratch
             if (rate == TARGET_SAMPLE_RATE_HZ) {
-                monoIn.copyInto(in48k)
+                monoIn.copyInto(in48k, 0, 0, monoCount)
             } else {
                 resampleLinear(monoIn, monoCount, in48k, resampledCount)
             }
 
-            appendPendingInLocked(in48k)
+            appendPendingInLocked(in48k, resampledCount)
 
             var framesThisCall = 0L
             var lastVad = _telemetry.value.vadProbability
@@ -282,19 +308,19 @@ class RnnoiseAudioProcessor(
                 framesThisCall++
             }
 
-            val monoOut = FloatArray(monoCount)
+            val monoOut = monoOutScratch
             if (pendingOutSize >= resampledCount) {
-                val out48k = FloatArray(resampledCount)
+                val out48k = out48kScratch
                 pendingOut48k.copyInto(out48k, 0, 0, resampledCount)
                 consumePendingOutLocked(resampledCount)
                 if (rate == TARGET_SAMPLE_RATE_HZ) {
-                    out48k.copyInto(monoOut)
+                    out48k.copyInto(monoOut, 0, 0, resampledCount)
                 } else {
                     resampleLinear(out48k, resampledCount, monoOut, monoCount)
                 }
             } else {
                 // Not enough buffered samples to complete a full 480-sample frame yet; pass through unmodified.
-                monoIn.copyInto(monoOut)
+                monoIn.copyInto(monoOut, 0, 0, monoCount)
             }
 
             var writeIdx = startPos
@@ -356,7 +382,13 @@ class RnnoiseAudioProcessor(
             nativeEngine = null
         }
 
-        // 1. 2nd-order DC-blocking HPF biquad matching Xiph denoise.c
+        // 1. Balanced mic pre-gain + 2nd-order 135 Hz Butterworth HPF to prevent AGC over-amplification & thuds
+        val preGain = balancedPreGain
+        if (preGain < 0.999f) {
+            for (i in 0 until FRAME_SIZE) {
+                input[i] *= preGain
+            }
+        }
         rnnBiquad(hpOut, hpMem, input, B_HP, A_HP, FRAME_SIZE)
 
         // 2. Analysis window & 960-point FFT (480 previous + 480 current)
@@ -380,53 +412,159 @@ class RnnoiseAudioProcessor(
             totalEnergy += bandE[b]
         }
 
-        if (totalEnergy < 0.04f) {
-            // Silence frame: decay gain smoothly and update noise floor
+        var outputFrameScale = 1f
+
+        if (totalEnergy < 1e-6f) {
+            // Pure digital silence: smoothly decay gains down to noise floor without clicking
             for (b in 0 until NB_BANDS) {
-                bandGain[b] = min(1f, 0.25f)
+                bandGain[b] = max(0.06f, DECAY_ALPHA * lastGain[b])
                 lastGain[b] = bandGain[b]
             }
+            speechHangoverFrames = max(0, speechHangoverFrames - 1)
+            speechOnsetStreak = 0
             smoothedVad *= 0.85f
         } else {
+            // Compute spectral distribution across sub-150Hz rumble (0..1), core speech (2..19), and friction (23..31)
+            // Note: bandE[b] = sum[b + 1], centered at EBAND_20MS[b + 1] * 50 Hz (band 0 ~100Hz, band 2 ~300Hz, band 19 ~4.35kHz).
+            val lowBandEnergy = bandE[0] + 0.35f * bandE[1]
+            var speechBandEnergy = 0f
+            var sumSpeechDensity = 0f
+            var maxSpeechDensity = 0f
+            var highFrictionEnergy = 0f
+
+            for (b in 2..19) {
+                val e = bandE[b]
+                val bw = max(1f, (EBAND_20MS[b + 2] - EBAND_20MS[b]) * 0.5f)
+                val density = e / bw
+                speechBandEnergy += e
+                sumSpeechDensity += density
+                if (density > maxSpeechDensity) maxSpeechDensity = density
+            }
+            for (b in 23 until NB_BANDS) {
+                highFrictionEnergy += bandE[b]
+            }
+
+            val avgSpeechDensity = (sumSpeechDensity / 18f).coerceAtLeast(1e-3f)
+            val speechPeakRatio = maxSpeechDensity / avgSpeechDensity
+
             if (!noiseInitialized) {
-                for (b in 0 until NB_BANDS) {
-                    noiseFloor[b] = max(1e-2f, bandE[b] * 0.5f)
+                // Estimate per-bin noise density using 35th percentile across bands 2..24.
+                // Frame 0 only fills the second half of the 960-sample analysis window, so compensate 1.7x.
+                val windowCompensation = if (dspFrameCount == 0L) 1.7f else 1.0f
+                for (b in 2..24) {
+                    val bw = max(1f, (EBAND_20MS[b + 2] - EBAND_20MS[b]) * 0.5f)
+                    bandSortScratch[b - 2] = (bandE[b] * windowCompensation) / bw
                 }
+                bandSortScratch.sort(0, 23)
+                val baselineDensity = bandSortScratch[8].coerceAtLeast(1e-2f)
+                for (b in 0 until NB_BANDS) {
+                    val bw = max(1f, (EBAND_20MS[b + 2] - EBAND_20MS[b]) * 0.5f)
+                    noiseFloor[b] = if (b <= 1) {
+                        max(1e-2f, bandE[b] * windowCompensation * 0.85f)
+                    } else {
+                        min(bandE[b] * windowCompensation * 0.95f, baselineDensity * bw * 1.85f).coerceAtLeast(1e-2f)
+                    }
+                }
+                prevNonSpeechEnergy = totalEnergy * windowCompensation
                 noiseInitialized = true
             }
 
-            var speechBandEnergy = 0f
-            var speechNoiseEnergy = 0f
-            for (b in 0 until NB_BANDS) {
-                val e = bandE[b]
-                val nf = noiseFloor[b]
-                // Track slow downward minimum + fast downward drop for stationary background noise
-                if (e < nf) {
-                    noiseFloor[b] = 0.80f * nf + 0.20f * e
-                } else if (e < nf * 2.5f) {
-                    noiseFloor[b] = 0.992f * nf + 0.008f * e
-                } else {
-                    noiseFloor[b] = 0.9992f * nf + 0.0008f * e
+            // Detect non-speech mechanical thuds, pickup/setdown bumps, wind rumble, and finger scrapes:
+            // - Heavy sub-180Hz rumble relative to vocal formants
+            // - Excess high-frequency friction (>6.5kHz) without mid-band vocal peak
+            val isRumbleDominant = lowBandEnergy > speechBandEnergy * 0.85f
+            val isFrictionDominant = highFrictionEnergy > speechBandEnergy * 0.75f && speechPeakRatio < 2.6f
+            val hasHarmonicStructure = speechPeakRatio >= 2.15f
+
+            var speechBandNoise = 0f
+            for (b in 2..19) {
+                speechBandNoise += noiseFloor[b]
+            }
+            val speechLogSnr = ln((speechBandEnergy + 1e-2f) / (speechBandNoise + 1e-2f))
+
+            val strongVoiceFrame = !isRumbleDominant &&
+                !isFrictionDominant &&
+                hasHarmonicStructure &&
+                speechLogSnr > 0.75f
+
+            val moderateVoiceFrame = !isRumbleDominant &&
+                !isFrictionDominant &&
+                (hasHarmonicStructure || speechHangoverFrames > 0) &&
+                speechLogSnr > 0.40f
+
+            if (strongVoiceFrame || (speechHangoverFrames > 0 && moderateVoiceFrame)) {
+                speechOnsetStreak++
+                if (speechOnsetStreak >= 2 || speechLogSnr > 2.0f || speechHangoverFrames > 0) {
+                    speechHangoverFrames = 22 // ~220 ms hangover keeps soft syllables intact
                 }
-                noiseFloor[b] = max(1e-2f, noiseFloor[b])
-
-                val snr = max(0f, (e - noiseFloor[b]) / (noiseFloor[b] + 1e-3f))
-                // Spectral Wiener gain modulated by voice-band weighting
-                val rawGain = (snr / (snr + 1.35f)).coerceIn(0.06f, 1f)
-                // Xiph RNNoise decay cap alpha = 0.6f
-                val smoothedGain = max(rawGain, DECAY_ALPHA * lastGain[b]).coerceIn(0.06f, 1f)
-                bandGain[b] = smoothedGain
-                lastGain[b] = smoothedGain
-
-                // Speech formants concentrate mostly in ERB bands 2..22 (~200 Hz - 6 kHz)
-                if (b in 2..22) {
-                    speechBandEnergy += e
-                    speechNoiseEnergy += noiseFloor[b]
+            } else {
+                speechOnsetStreak = 0
+                if (speechHangoverFrames > 0) {
+                    speechHangoverFrames--
                 }
             }
 
-            val logSnr = ln((speechBandEnergy + 1e-3f) / (speechNoiseEnergy + 1e-3f))
-            val instantVad = (1.0f / (1.0f + kotlin.math.exp(-(logSnr - 1.1f) * 1.4f))).coerceIn(0f, 1f)
+            val inSpeechGate = speechHangoverFrames > 0
+            val suddenNonSpeechImpulse = !inSpeechGate &&
+                prevNonSpeechEnergy > 1e-2f &&
+                totalEnergy > prevNonSpeechEnergy * 4.5f &&
+                (isRumbleDominant || isFrictionDominant || !hasHarmonicStructure)
+
+            // Update minimum-statistics noise floor:
+            // - Fast convergence during initial 30ms window warmup (when not speech)
+            // - Fast downward adaptation when room gets quieter
+            // - Steady adaptation on stationary non-speech noise (fans, AC, room hiss)
+            // - Virtually frozen during speech or sudden handling bumps so noiseFloor stays accurate
+            val isWarmupNonSpeech = dspFrameCount in 1L..3L && !hasHarmonicStructure && !suddenNonSpeechImpulse
+            for (b in 0 until NB_BANDS) {
+                val e = bandE[b]
+                val nf = noiseFloor[b]
+                if (isWarmupNonSpeech) {
+                    noiseFloor[b] = 0.55f * nf + 0.45f * e
+                } else if (e < nf) {
+                    noiseFloor[b] = 0.70f * nf + 0.30f * e
+                } else if (!inSpeechGate && !suddenNonSpeechImpulse && e < nf * 3.5f) {
+                    noiseFloor[b] = 0.88f * nf + 0.12f * e
+                } else if (!inSpeechGate && !suddenNonSpeechImpulse) {
+                    noiseFloor[b] = 0.98f * nf + 0.02f * min(e, nf * 2.5f)
+                } else {
+                    noiseFloor[b] = 0.9994f * nf + 0.0006f * min(e, nf * 2.0f)
+                }
+                noiseFloor[b] = max(1e-2f, noiseFloor[b])
+
+                val effectiveNoise = if (inSpeechGate) noiseFloor[b] else noiseFloor[b] * 2.2f
+                val snr = max(0f, (e - effectiveNoise) / (noiseFloor[b] + 1e-2f))
+                val minFloorGain = when {
+                    b <= 1 -> 0.015f // ~ -36 dB suppression for desk thumps & wind rumble
+                    inSpeechGate -> 0.14f
+                    else -> 0.04f // ~ -28 dB suppression for steady background noise
+                }
+                val wienerCurve = if (inSpeechGate && b in 2..20) {
+                    snr / (snr + 0.75f)
+                } else if (b <= 1 && !inSpeechGate) {
+                    (snr / (snr + 6.0f)) * 0.18f
+                } else {
+                    snr / (snr + 3.5f)
+                }
+                val rawGain = wienerCurve.coerceIn(minFloorGain, if (b <= 1 && isRumbleDominant) 0.20f else 1f)
+                val smoothedGain = max(rawGain, DECAY_ALPHA * lastGain[b]).coerceIn(minFloorGain, 1f)
+                bandGain[b] = smoothedGain
+                lastGain[b] = smoothedGain
+            }
+
+            if (!inSpeechGate && !suddenNonSpeechImpulse) {
+                prevNonSpeechEnergy = 0.90f * prevNonSpeechEnergy + 0.10f * totalEnergy
+            }
+            if (suddenNonSpeechImpulse || (!inSpeechGate && (isRumbleDominant || isFrictionDominant))) {
+                // Clamp mechanical pickup/putdown impacts & fast phone-movement scrapes
+                outputFrameScale = 0.10f
+            }
+
+            val instantVad = if (isRumbleDominant || isFrictionDominant) {
+                0.08f
+            } else {
+                (1.0f / (1.0f + kotlin.math.exp(-(speechLogSnr - 1.1f) * 1.4f))).coerceIn(0f, 1f)
+            }
             smoothedVad = (0.7f * smoothedVad + 0.3f * instantVad).coerceIn(0f, 1f)
         }
 
@@ -452,9 +590,11 @@ class RnnoiseAudioProcessor(
             windowBuf[WINDOW_SIZE - 1 - i] *= w
         }
         for (i in 0 until FRAME_SIZE) {
-            out[i] = (windowBuf[i] + synthesisMem[i]).coerceIn(-32768f, 32767f)
+            val mixed = (windowBuf[i] + synthesisMem[i]) * outputFrameScale
+            out[i] = mixed.coerceIn(-32768f, 32767f)
         }
         windowBuf.copyInto(synthesisMem, destinationOffset = 0, startIndex = FRAME_SIZE, endIndex = WINDOW_SIZE)
+        dspFrameCount++
 
         return smoothedVad
     }
@@ -469,10 +609,14 @@ class RnnoiseAudioProcessor(
         noiseFloor.fill(1e4f)
         noiseInitialized = false
         smoothedVad = 0f
+        speechHangoverFrames = 0
+        speechOnsetStreak = 0
+        prevNonSpeechEnergy = 0f
+        dspFrameCount = 0L
     }
 
-    private fun appendPendingInLocked(samples: FloatArray) {
-        val needed = pendingInSize + samples.size
+    private fun appendPendingInLocked(samples: FloatArray, count: Int) {
+        val needed = pendingInSize + count
         if (needed > pendingIn48k.size) {
             val drop = needed - pendingIn48k.size
             if (drop < pendingInSize) {
@@ -482,8 +626,8 @@ class RnnoiseAudioProcessor(
                 pendingInSize = 0
             }
         }
-        val copyCount = min(samples.size, pendingIn48k.size - pendingInSize)
-        samples.copyInto(pendingIn48k, pendingInSize, samples.size - copyCount, samples.size)
+        val copyCount = min(count, pendingIn48k.size - pendingInSize)
+        samples.copyInto(pendingIn48k, pendingInSize, count - copyCount, count)
         pendingInSize += copyCount
     }
 
@@ -528,11 +672,16 @@ class RnnoiseAudioProcessor(
     ) {
         var m0 = mem[0]
         var m1 = mem[1]
+        val b0 = b[0]
+        val b1 = b[1]
+        val b2 = b[2]
+        val a1 = a[0]
+        val a2 = a[1]
         for (i in 0 until n) {
             val xi = x[i].toDouble()
-            val yi = xi + m0
-            m0 = m1 + (b[0] * xi - a[0] * yi)
-            m1 = b[1] * xi - a[1] * yi
+            val yi = b0 * xi + m0
+            m0 = m1 + (b1 * xi - a1 * yi)
+            m1 = b2 * xi - a2 * yi
             y[i] = yi.toFloat()
         }
         mem[0] = m0
@@ -540,7 +689,8 @@ class RnnoiseAudioProcessor(
     }
 
     private fun computeBandEnergy(bandE: FloatArray, real: FloatArray, imag: FloatArray) {
-        val sum = FloatArray(NB_BANDS + 2)
+        val sum = bandSumScratch
+        sum.fill(0f)
         for (i in 0 until NB_BANDS + 1) {
             val start = EBAND_20MS[i]
             val bandSize = EBAND_20MS[i + 1] - start
@@ -645,6 +795,7 @@ class RnnoiseAudioProcessor(
         private val col15Im = FloatArray(n15)
         private val tempRe = FloatArray(n)
         private val tempIm = FloatArray(n)
+        private val invOutIm = FloatArray(n)
 
         fun forwardReal(input: FloatArray, outRe: FloatArray, outIm: FloatArray) {
             // Normalize by 1 / WINDOW_SIZE to match kiss_fft forward scaling in denoise.c
@@ -659,11 +810,9 @@ class RnnoiseAudioProcessor(
         fun inverseToReal(inRe: FloatArray, inIm: FloatArray, outReal: FloatArray) {
             inRe.copyInto(tempRe, 0, 0, n)
             inIm.copyInto(tempIm, 0, 0, n)
-            transform(forward = false, outRe = tempRe, outIm = tempIm)
             // Unscaled inverse: sum over bins matches WINDOW_SIZE * kiss_fft IFFT in denoise.c
-            for (i in 0 until n) {
-                outReal[i] = tempRe[i]
-            }
+            // Pass distinct output arrays (outReal, invOutIm) so Step 3 transpose never aliases tempRe/tempIm.
+            transform(forward = false, outRe = outReal, outIm = invOutIm)
         }
 
         private fun transform(forward: Boolean, outRe: FloatArray, outIm: FloatArray) {

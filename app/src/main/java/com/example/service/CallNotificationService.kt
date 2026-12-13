@@ -57,6 +57,7 @@ class CallNotificationService : Service() {
                 ringtoneController.startRinging(highVolumeOverride = highVolume, vibrate = vibrate)
             }
             ACTION_START_ONGOING -> {
+                RingtoneController.stopAllActiveRinging()
                 ringtoneController.stopRinging()
                 val roomCode = intent.getStringExtra(EXTRA_ROOM_CODE).orEmpty()
                 val roomName = intent.getStringExtra(EXTRA_ROOM_NAME) ?: "4-Person Room"
@@ -72,11 +73,14 @@ class CallNotificationService : Service() {
             ACTION_STOP_RINGTONE,
             ACTION_STOP_SERVICE,
             ACTION_DECLINE_CALL -> {
+                RingtoneController.stopAllActiveRinging()
                 ringtoneController.stopRinging()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             else -> {
+                RingtoneController.stopAllActiveRinging()
+                ringtoneController.stopRinging()
                 stopSelf()
             }
         }
@@ -396,6 +400,7 @@ class CallNotificationService : Service() {
         }
 
         fun stopRingtoneAndDismiss(context: Context) {
+            RingtoneController.stopAllActiveRinging()
             val intent = Intent(context, CallNotificationService::class.java)
             runCatching {
                 context.stopService(intent)

@@ -1,27 +1,41 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +52,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -48,6 +63,7 @@ import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -59,6 +75,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -79,6 +97,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -87,13 +106,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.R
 import com.example.data.model.AppPreferences
 import com.example.data.model.ContactEntry
 import com.example.data.model.SyncedContactItem
 import com.example.data.model.UiState
+import com.example.rtc.AudioAppliedDiagnostics
 import com.example.rtc.LiveKitCallingState
 import com.example.rtc.RtcEngineState
+import com.example.ui.components.AudioAppliedSettingsCard
 import com.example.ui.components.SpatialAudioStage
 import com.example.ui.viewmodel.ActiveCallUiState
 import io.livekit.android.renderer.SurfaceViewRenderer as LiveKitSurfaceViewRenderer
@@ -123,6 +147,8 @@ fun ActiveCallScreen(
     callState: ActiveCallUiState,
     rtcState: RtcEngineState,
     liveKitState: LiveKitCallingState,
+    audioDiagnostics: AudioAppliedDiagnostics = AudioAppliedDiagnostics(),
+    onRefreshAudioDiagnostics: () -> Unit = {},
     eglBase: EglBase,
     onInitLiveKitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
     preferences: AppPreferences,
@@ -195,6 +221,7 @@ fun ActiveCallScreen(
 
     var showInviteFriendSheet by remember { mutableStateOf(false) }
     var showSpatialPanel by remember { mutableStateOf(false) }
+    var showAudioInfoDialog by remember { mutableStateOf(false) }
 
     val room = callState.room
     val participants = callState.participants.take(4)
@@ -340,13 +367,51 @@ fun ActiveCallScreen(
     }
 
     val hasAnyVideo = slots.any { it.videoTrack != null || it.liveKitVideoTrack != null }
+    var controlsVisible by remember(roomCode) { mutableStateOf(!hasAnyVideo) }
 
-    Column(
+    LaunchedEffect(hasAnyVideo) {
+        controlsVisible = !hasAnyVideo
+    }
+
+    val showOverlayControls = !hasAnyVideo || controlsVisible
+
+    val hostView = LocalView.current
+    DisposableEffect(hasAnyVideo, showOverlayControls) {
+        val window = context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, hostView) }
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (hasAnyVideo && !showOverlayControls) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose { }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val window = context.findActivity()?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, hostView) }
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    val tapInteractionSource = remember { MutableInteractionSource() }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(WhatsAppBg)
-            .safeDrawingPadding()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
+            .clickable(
+                interactionSource = tapInteractionSource,
+                indication = null,
+                enabled = hasAnyVideo
+            ) {
+                controlsVisible = !controlsVisible
+            }
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -357,188 +422,20 @@ fun ActiveCallScreen(
                     Key.Escape -> { onLeaveCall(); true }
                     else -> false
                 }
-            },
-        verticalArrangement = Arrangement.SpaceBetween
+            }
+            .testTag("call_video_tap_surface")
     ) {
-        // 1. WhatsApp-Style Top Bar (Minimize, E2EE Header + Count, Add Participant)
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(
-                    onClick = onMinimize,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("call_minimize_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = "Minimize",
-                        tint = Color.White
-                    )
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "End-to-end encrypted",
-                            tint = WhatsAppSubtleText,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "End-to-end encrypted",
-                            color = WhatsAppSubtleText,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${room?.roomName?.takeIf { it.isNotBlank() } ?: "QuadCall"} ($occupiedCount/4)",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("call_header_title")
-                    )
-                    Text(
-                        text = callStatusLabel,
-                        color = if (hasActivePeers) WhatsAppEmerald else WhatsAppSubtleText,
-                        fontSize = 13.sp,
-                        modifier = Modifier.testTag("call_status_text")
-                    )
-                }
-
-                IconButton(
-                    onClick = { showInviteFriendSheet = true },
-                    enabled = occupiedCount < 4,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("call_ring_friend_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PersonAdd,
-                        contentDescription = "Add Participant",
-                        tint = if (occupiedCount < 4) Color.White else Color(0xFF475569)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Compact Audio DSP & Privacy Strip
-            Row(
+        // 1. Full-Screen Video Stage (or Centered Voice Avatar when no video is active)
+        if (!hasAnyVideo) {
+            val solo = slots.firstOrNull()
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
             ) {
-                AudioTelemetryChip(
-                    selected = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
-                    label = effectiveAudioRouteLabel,
-                    icon = audioRouteIcon,
-                    onClick = onToggleSpeaker,
-                    modifier = Modifier.testTag("call_audio_route_chip")
-                )
-                AudioTelemetryChip(
-                    selected = preferences.aiNoiseCancellation,
-                    label = when {
-                        !preferences.aiNoiseCancellation -> stringResource(R.string.rnnoise_chip_off)
-                        callState.noiseSuppressionDb < 0 -> stringResource(
-                            R.string.rnnoise_chip_active_fmt,
-                            callState.noiseSuppressionDb
-                        )
-                        else -> stringResource(R.string.rnnoise_chip_active_default)
-                    },
-                    icon = Icons.Rounded.GraphicEq,
-                    onClick = onToggleAiNoise,
-                    modifier = Modifier.testTag("call_ai_noise_chip")
-                )
-                AudioTelemetryChip(
-                    selected = preferences.autoGainControl,
-                    label = if (preferences.autoGainControl) "AGC On" else "AGC Off",
-                    icon = Icons.Rounded.Tune,
-                    onClick = onToggleAutoGainControl,
-                    modifier = Modifier.testTag("call_agc_chip")
-                )
-                AudioTelemetryChip(
-                    selected = preferences.opusCodecEnabled,
-                    label = when {
-                        !preferences.opusCodecEnabled -> stringResource(R.string.opus_chip_off)
-                        preferences.lowDataMode || (liveKitState.isActive && liveKitState.opusBitrateBps <= 32_000) ->
-                            stringResource(R.string.opus_chip_32k)
-                        else -> stringResource(R.string.opus_chip_64k)
-                    },
-                    icon = Icons.Rounded.Audiotrack,
-                    onClick = onToggleOpusCodec,
-                    modifier = Modifier.testTag("call_opus_chip")
-                )
-                AudioTelemetryChip(
-                    selected = preferences.lowDataMode,
-                    label = if (preferences.lowDataMode) "Low-Data 240p" else effectiveNetworkQuality.label,
-                    icon = Icons.Rounded.DataSaverOn,
-                    onClick = onToggleLowData
-                )
-                AudioTelemetryChip(
-                    selected = showSpatialPanel || preferences.spatialAudio,
-                    label = if (preferences.spatialAudio) "3D Spatial" else "Balanced",
-                    icon = Icons.Rounded.SpatialAudio,
-                    onClick = { showSpatialPanel = !showSpatialPanel }
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = WhatsAppCardBg
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.NoPhotography,
-                            contentDescription = null,
-                            tint = Color(0xFFF87171),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "No Screen Share",
-                            color = WhatsAppSubtleText,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-
-            if (showSpatialPanel) {
-                Spacer(modifier = Modifier.height(8.dp))
-                SpatialAudioStage(
-                    participants = participants,
-                    spatialEnabled = preferences.spatialAudio,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // 2. Center 2x2 WhatsApp-Style Participant Grid (Max 4 People)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(vertical = 16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (slots.size <= 1 && !hasAnyVideo) {
-                val solo = slots.firstOrNull()
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -571,90 +468,369 @@ fun ActiveCallScreen(
                         )
                     }
                 }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    slots.chunked(2).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEach { person ->
-                                ParticipantGridCard(
-                                    participant = person,
-                                    eglBase = eglBase,
-                                    onInitLiveKitRenderer = onInitLiveKitRenderer,
-                                    onSwitchCamera = onSwitchCamera,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                )
-                            }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
+            }
+        } else if (slots.size == 1) {
+            ParticipantGridCard(
+                participant = slots.first(),
+                eglBase = eglBase,
+                onInitLiveKitRenderer = onInitLiveKitRenderer,
+                onSwitchCamera = onSwitchCamera,
+                fullBleed = true,
+                showOverlays = showOverlayControls,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (slots.size == 2) {
+            val remotePerson = slots.firstOrNull { !it.isLocal } ?: slots.last()
+            val localPerson = slots.firstOrNull { it.isLocal } ?: slots.first()
+            val pipTopOffset by animateDpAsState(
+                targetValue = if (showOverlayControls) 136.dp else 18.dp,
+                animationSpec = tween(durationMillis = 200),
+                label = "pip_top_offset"
+            )
+
+            ParticipantGridCard(
+                participant = remotePerson,
+                eglBase = eglBase,
+                onInitLiveKitRenderer = onInitLiveKitRenderer,
+                onSwitchCamera = onSwitchCamera,
+                fullBleed = true,
+                showOverlays = showOverlayControls,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            val localHasVideo = localPerson.liveKitVideoTrack != null || localPerson.videoTrack != null
+            if (localHasVideo || showOverlayControls) {
+                ParticipantGridCard(
+                    participant = localPerson,
+                    eglBase = eglBase,
+                    onInitLiveKitRenderer = onInitLiveKitRenderer,
+                    onSwitchCamera = onSwitchCamera,
+                    fullBleed = false,
+                    showOverlays = showOverlayControls,
+                    zOrderMediaOverlay = true,
+                    compactPip = true,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(top = pipTopOffset, end = 14.dp)
+                        .size(width = 112.dp, height = 164.dp)
+                )
+            }
+        } else {
+            val gridGap = if (showOverlayControls) 6.dp else 2.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(gridGap)
+            ) {
+                slots.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(gridGap)
+                    ) {
+                        rowItems.forEach { person ->
+                            ParticipantGridCard(
+                                participant = person,
+                                eglBase = eglBase,
+                                onInitLiveKitRenderer = onInitLiveKitRenderer,
+                                onSwitchCamera = onSwitchCamera,
+                                fullBleed = !showOverlayControls,
+                                showOverlays = showOverlayControls,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
 
-        // 3. Bottom Floating WhatsApp Control Pill (Audio, Video, Mute, End — No Screen Share)
-        Row(
+        // 2. Top Overlay Controls (Shown always in voice calls, or on single-tap in video calls)
+        AnimatedVisibility(
+            visible = showOverlayControls,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 3 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 3 },
             modifier = Modifier
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(WhatsAppControlPillBg)
-                .padding(vertical = 12.dp, horizontal = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            CallControlButton(
-                icon = audioRouteIcon,
-                label = when {
-                    !effectiveSpeakerphoneOn && effectiveEarbudsConnected -> stringResource(R.string.audio_route_earbuds)
-                    effectiveSpeakerphoneOn -> stringResource(R.string.audio_route_speaker)
-                    else -> stringResource(R.string.audio_route_phone)
-                },
-                isActive = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
-                onClick = onToggleSpeaker,
-                modifier = Modifier.testTag("call_speaker_button")
-            )
-            CallControlButton(
-                icon = if (callState.localVideoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                label = "Video",
-                isActive = callState.localVideoEnabled,
-                onClick = { onToggleVideo(hasCam) },
-                modifier = Modifier.testTag("call_video_button")
-            )
-            CallControlButton(
-                icon = if (callState.localMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                label = "Mute",
-                isActive = callState.localMuted,
-                onClick = onToggleMute,
-                modifier = Modifier.testTag("call_mute_button")
-            )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(
-                    onClick = onLeaveCall,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(WhatsAppEndRed)
-                        .testTag("call_hangup_button")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xD90B141A),
+                                Color(0x880B141A),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CallEnd,
-                        contentDescription = "End Call",
-                        tint = Color.White
+                    IconButton(
+                        onClick = onMinimize,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("call_minimize_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Minimize",
+                            tint = Color.White
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "End-to-end encrypted",
+                                tint = WhatsAppSubtleText,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "End-to-end encrypted",
+                                color = WhatsAppSubtleText,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${room?.roomName?.takeIf { it.isNotBlank() } ?: "QuadCall"} ($occupiedCount/4)",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("call_header_title")
+                        )
+                        Text(
+                            text = callStatusLabel,
+                            color = if (hasActivePeers) WhatsAppEmerald else WhatsAppSubtleText,
+                            fontSize = 13.sp,
+                            modifier = Modifier.testTag("call_status_text")
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showInviteFriendSheet = true },
+                        enabled = occupiedCount < 4,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("call_ring_friend_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PersonAdd,
+                            contentDescription = "Add Participant",
+                            tint = if (occupiedCount < 4) Color.White else Color(0xFF475569)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Compact Audio DSP & Privacy Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AudioTelemetryChip(
+                        selected = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
+                        label = effectiveAudioRouteLabel,
+                        icon = audioRouteIcon,
+                        onClick = onToggleSpeaker,
+                        modifier = Modifier.testTag("call_audio_route_chip")
+                    )
+                    AudioTelemetryChip(
+                        selected = preferences.aiNoiseCancellation,
+                        label = when {
+                            !preferences.aiNoiseCancellation -> stringResource(R.string.rnnoise_chip_off)
+                            callState.noiseSuppressionDb < 0 -> stringResource(
+                                R.string.rnnoise_chip_active_fmt,
+                                callState.noiseSuppressionDb
+                            )
+                            else -> stringResource(R.string.rnnoise_chip_active_default)
+                        },
+                        icon = Icons.Rounded.GraphicEq,
+                        onClick = onToggleAiNoise,
+                        modifier = Modifier.testTag("call_ai_noise_chip")
+                    )
+                    AudioTelemetryChip(
+                        selected = preferences.autoGainControl,
+                        label = if (preferences.autoGainControl) "AGC On" else "AGC Off",
+                        icon = Icons.Rounded.Tune,
+                        onClick = onToggleAutoGainControl,
+                        modifier = Modifier.testTag("call_agc_chip")
+                    )
+                    AudioTelemetryChip(
+                        selected = preferences.opusCodecEnabled,
+                        label = when {
+                            !preferences.opusCodecEnabled -> stringResource(R.string.opus_chip_off)
+                            preferences.lowDataMode || (liveKitState.isActive && liveKitState.opusBitrateBps <= 32_000) ->
+                                stringResource(R.string.opus_chip_32k)
+                            else -> stringResource(R.string.opus_chip_64k)
+                        },
+                        icon = Icons.Rounded.Audiotrack,
+                        onClick = onToggleOpusCodec,
+                        modifier = Modifier.testTag("call_opus_chip")
+                    )
+                    AudioTelemetryChip(
+                        selected = preferences.lowDataMode,
+                        label = if (preferences.lowDataMode) "Low-Data 240p" else effectiveNetworkQuality.label,
+                        icon = Icons.Rounded.DataSaverOn,
+                        onClick = onToggleLowData
+                    )
+                    AudioTelemetryChip(
+                        selected = showSpatialPanel || preferences.spatialAudio,
+                        label = if (preferences.spatialAudio) "3D Spatial" else "Balanced",
+                        icon = Icons.Rounded.SpatialAudio,
+                        onClick = { showSpatialPanel = !showSpatialPanel }
+                    )
+                    AudioTelemetryChip(
+                        selected = showAudioInfoDialog,
+                        label = stringResource(R.string.action_audio_info),
+                        icon = Icons.Rounded.Info,
+                        onClick = {
+                            onRefreshAudioDiagnostics()
+                            showAudioInfoDialog = true
+                        },
+                        modifier = Modifier.testTag("call_audio_info_chip")
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = WhatsAppCardBg
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NoPhotography,
+                                contentDescription = null,
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "No Screen Share",
+                                color = WhatsAppSubtleText,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                if (showSpatialPanel) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SpatialAudioStage(
+                        participants = participants,
+                        spatialEnabled = preferences.spatialAudio,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("End", color = Color(0xFFE9EDEF), fontSize = 11.sp)
+            }
+        }
+
+        // 3. Bottom Floating WhatsApp Control Pill (Shown always in voice calls, or on single-tap in video calls)
+        AnimatedVisibility(
+            visible = showOverlayControls,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xCC0B141A)
+                            )
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(WhatsAppControlPillBg)
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CallControlButton(
+                        icon = audioRouteIcon,
+                        label = when {
+                            !effectiveSpeakerphoneOn && effectiveEarbudsConnected -> stringResource(R.string.audio_route_earbuds)
+                            effectiveSpeakerphoneOn -> stringResource(R.string.audio_route_speaker)
+                            else -> stringResource(R.string.audio_route_phone)
+                        },
+                        isActive = effectiveSpeakerphoneOn || effectiveEarbudsConnected,
+                        onClick = onToggleSpeaker,
+                        modifier = Modifier.testTag("call_speaker_button")
+                    )
+                    CallControlButton(
+                        icon = if (callState.localVideoEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                        label = "Video",
+                        isActive = callState.localVideoEnabled,
+                        onClick = { onToggleVideo(hasCam) },
+                        modifier = Modifier.testTag("call_video_button")
+                    )
+                    CallControlButton(
+                        icon = if (callState.localMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        label = "Mute",
+                        isActive = callState.localMuted,
+                        onClick = onToggleMute,
+                        modifier = Modifier.testTag("call_mute_button")
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(
+                            onClick = onLeaveCall,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(WhatsAppEndRed)
+                                .testTag("call_hangup_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CallEnd,
+                                contentDescription = "End Call",
+                                tint = Color.White
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text("End", color = Color(0xFFE9EDEF), fontSize = 11.sp)
+                    }
+                }
             }
         }
     }
@@ -737,6 +913,26 @@ fun ActiveCallScreen(
             }
         }
     }
+
+    if (showAudioInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showAudioInfoDialog = false },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAudioInfoDialog = false },
+                    modifier = Modifier.testTag("call_audio_info_close_button")
+                ) {
+                    Text("Close")
+                }
+            },
+            text = {
+                AudioAppliedSettingsCard(
+                    diagnostics = audioDiagnostics,
+                    onRefresh = onRefreshAudioDiagnostics
+                )
+            }
+        )
+    }
 }
 
 private data class CallParticipantUiModel(
@@ -799,6 +995,10 @@ private fun ParticipantGridCard(
     eglBase: EglBase,
     onInitLiveKitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
     onSwitchCamera: () -> Unit,
+    fullBleed: Boolean = false,
+    showOverlays: Boolean = true,
+    zOrderMediaOverlay: Boolean = false,
+    compactPip: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val borderColor = when {
@@ -807,18 +1007,25 @@ private fun ParticipantGridCard(
         else -> Color(0xFF1A242B)
     }
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+    val cardModifier = if (fullBleed) {
+        modifier.background(WhatsAppBg)
+    } else {
+        val corner = if (compactPip) 16.dp else 18.dp
+        val borderWidth = if (compactPip) 1.5.dp else 2.dp
+        modifier
+            .clip(RoundedCornerShape(corner))
             .background(WhatsAppCardBg)
-            .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(18.dp))
-    ) {
+            .border(width = borderWidth, color = borderColor, shape = RoundedCornerShape(corner))
+    }
+
+    Box(modifier = cardModifier) {
         val hasVideo = participant.liveKitVideoTrack != null || participant.videoTrack != null
         if (participant.liveKitVideoTrack != null) {
             LiveKitVideoView(
                 videoTrack = participant.liveKitVideoTrack,
                 onInitRenderer = onInitLiveKitRenderer,
                 mirror = participant.isLocal,
+                zOrderMediaOverlay = zOrderMediaOverlay,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (participant.videoTrack != null) {
@@ -826,6 +1033,7 @@ private fun ParticipantGridCard(
                 videoTrack = participant.videoTrack,
                 eglBase = eglBase,
                 mirror = participant.isLocal,
+                zOrderMediaOverlay = zOrderMediaOverlay,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -837,7 +1045,7 @@ private fun ParticipantGridCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(if (compactPip) 44.dp else 64.dp)
                         .clip(CircleShape)
                         .background(WhatsAppAvatarBg),
                     contentAlignment = Alignment.Center
@@ -845,15 +1053,15 @@ private fun ParticipantGridCard(
                     Text(
                         text = participant.name.firstOrNull()?.uppercase() ?: "?",
                         color = Color.White,
-                        fontSize = 24.sp,
+                        fontSize = if (compactPip) 18.sp else 24.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(if (compactPip) 6.dp else 10.dp))
                 Text(
                     text = participant.name,
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = if (compactPip) 11.sp else 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -861,23 +1069,25 @@ private fun ParticipantGridCard(
             }
         }
 
-        if (hasVideo) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0x99000000),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = participant.name,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+        if (hasVideo && showOverlays) {
+            if (!compactPip) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x99000000),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = participant.name,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
             if (participant.isLocal) {
                 IconButton(
@@ -900,7 +1110,7 @@ private fun ParticipantGridCard(
             }
         }
 
-        if (participant.isMuted) {
+        if (participant.isMuted && (showOverlays || !hasVideo)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -978,14 +1188,16 @@ private fun WebRtcVideoView(
     videoTrack: VideoTrack,
     eglBase: EglBase,
     mirror: Boolean,
+    zOrderMediaOverlay: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val renderer = remember(eglBase) {
+    val renderer = remember(eglBase, zOrderMediaOverlay) {
         SurfaceViewRenderer(context).apply {
             init(eglBase.eglBaseContext, null)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setEnableHardwareScaler(true)
+            setZOrderMediaOverlay(zOrderMediaOverlay)
         }
     }
 
@@ -1017,14 +1229,16 @@ private fun LiveKitVideoView(
     videoTrack: LiveKitVideoTrack,
     onInitRenderer: (LiveKitSurfaceViewRenderer) -> Unit,
     mirror: Boolean,
+    zOrderMediaOverlay: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val renderer = remember {
+    val renderer = remember(zOrderMediaOverlay) {
         LiveKitSurfaceViewRenderer(context).apply {
             onInitRenderer(this)
             setScalingType(livekit.org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setEnableHardwareScaler(true)
+            setZOrderMediaOverlay(zOrderMediaOverlay)
         }
     }
 
@@ -1049,4 +1263,10 @@ private fun LiveKitVideoView(
         factory = { renderer },
         modifier = modifier
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

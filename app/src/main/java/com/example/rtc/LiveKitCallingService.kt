@@ -1,11 +1,14 @@
 package com.example.rtc
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.util.Log
 import com.example.data.model.NetworkQuality
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.AudioOptions
+import io.livekit.android.AudioType
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
@@ -18,6 +21,7 @@ import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.Track
@@ -27,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,7 +52,9 @@ data class LiveKitCallingState(
     val earbudsConnected: Boolean = false,
     val activeAudioRouteLabel: String = "Speaker",
     val aiNoiseCancellation: Boolean = true,
+    val rnnoiseProcessorActive: Boolean = true,
     val autoGainControl: Boolean = true,
+    val localMicTrackPublished: Boolean = false,
     val opusCodecEnabled: Boolean = true,
     val opusBitrateBps: Int = 64_000,
     val opusDtxEnabled: Boolean = true,
@@ -65,23 +72,109 @@ class LiveKitCallingService(context: Context) {
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val rnnoiseProcessor = RnnoiseAudioProcessor()
-    private val audioRouter = CallAudioRouter(appContext)
+    private val audioSwitchHandler = AudioSwitchHandler(appContext).apply {
+        manageAudioFocus = true
+        audioMode = AudioManager.MODE_IN_COMMUNICATION
+        focusMode = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        audioAttributeUsageType = AudioAttributes.USAGE_VOICE_COMMUNICATION
+        audioAttributeContentType = AudioAttributes.CONTENT_TYPE_SPEECH
+        preferredDeviceList = listOf(
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.Speakerphone::class.java,
+            AudioDevice.Earpiece::class.java
+        )
+    }
+
+    private val audioDeviceChangeListener: (List<AudioDevice>, AudioDevice?) -> Unit =
+        { devices, selected ->
+            updateRouteStateFromAudioSwitch(devices, selected)
+        }
 
     private var room: Room? = null
-    private var audioHandler: AudioSwitchHandler? = null
-    private var audioDeviceChangeListener: ((List<AudioDevice>, AudioDevice?) -> Unit)? = null
     private var eventsJob: Job? = null
     private var telemetryJob: Job? = null
+    private var micPublishJob: Job? = null
     private var activeRoomCode: String? = null
     private var hadRemoteParticipant: Boolean = false
     private var currentOpusEnabled: Boolean = true
     private var currentLowData: Boolean = false
+    private var audioSwitchStarted: Boolean = false
+    private var pendingHasMicPermission: Boolean = false
+    private var pendingShouldEnableVideo: Boolean = false
+    private var pendingIsMuted: Boolean = false
+    private var currentNoiseCancel: Boolean = true
+    private var currentAgcEnabled: Boolean = true
 
     private val _state = MutableStateFlow(LiveKitCallingState())
     val state: StateFlow<LiveKitCallingState> = _state.asStateFlow()
 
     init {
         startTelemetryCollection()
+    }
+
+    private fun startAudioSwitchCleanly() {
+        runCatching {
+            if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            if (!audioSwitchStarted) {
+                audioSwitchHandler.registerAudioDeviceChangeListener(audioDeviceChangeListener)
+                audioSwitchHandler.start()
+                audioSwitchStarted = true
+            }
+            // Select headset/earbuds automatically if present, otherwise default to speakerphone
+            val devices = audioSwitchHandler.availableAudioDevices
+            val preferred = devices.firstOrNull { it is AudioDevice.BluetoothHeadset }
+                ?: devices.firstOrNull { it is AudioDevice.WiredHeadset }
+                ?: devices.firstOrNull { it is AudioDevice.Speakerphone }
+            if (preferred != null && audioSwitchHandler.selectedAudioDevice != preferred) {
+                audioSwitchHandler.selectDevice(preferred)
+            }
+            updateRouteStateFromAudioSwitch(devices, audioSwitchHandler.selectedAudioDevice ?: preferred)
+        }.onFailure { err ->
+            Log.w(TAG, "AudioSwitchHandler start issue: ${err.message}")
+        }
+    }
+
+    private fun stopAudioSwitchCleanly() {
+        runCatching {
+            if (audioSwitchStarted) {
+                audioSwitchHandler.unregisterAudioDeviceChangeListener(audioDeviceChangeListener)
+                audioSwitchHandler.stop()
+                audioSwitchStarted = false
+            }
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }.onFailure { err ->
+            Log.w(TAG, "AudioSwitchHandler stop issue: ${err.message}")
+        }
+    }
+
+    private fun updateRouteStateFromAudioSwitch(
+        devices: List<AudioDevice>,
+        selected: AudioDevice?
+    ) {
+        val hasEarbuds = devices.any {
+            it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset
+        }
+        val activeDevice = selected ?: devices.firstOrNull {
+            it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset || it is AudioDevice.Speakerphone
+        }
+        val speakerOn = activeDevice is AudioDevice.Speakerphone
+        val label = when (activeDevice) {
+            is AudioDevice.BluetoothHeadset -> activeDevice.name.takeIf { it.isNotBlank() }?.take(18) ?: "Earbuds"
+            is AudioDevice.WiredHeadset -> "Headset"
+            is AudioDevice.Earpiece -> "Phone"
+            is AudioDevice.Speakerphone -> "Speaker"
+            else -> if (hasEarbuds) "Earbuds" else "Speaker"
+        }
+        _state.update {
+            it.copy(
+                speakerphoneOn = speakerOn,
+                earbudsConnected = hasEarbuds,
+                activeAudioRouteLabel = label
+            )
+        }
     }
 
     private fun startTelemetryCollection() {
@@ -91,6 +184,7 @@ class LiveKitCallingService(context: Context) {
                 _state.update {
                     it.copy(
                         aiNoiseCancellation = telemetry.enabled,
+                        rnnoiseProcessorActive = telemetry.enabled && currentNoiseCancel,
                         rnnoiseTelemetry = telemetry
                     )
                 }
@@ -128,7 +222,16 @@ class LiveKitCallingService(context: Context) {
             return Result.failure(IllegalStateException(message))
         }
 
+        // Ensure any ringing MediaPlayer and ringtone AudioFocus are completely released BEFORE LiveKit touches audio.
+        RingtoneController.stopAllActiveRinging()
+
         if (activeRoomCode == roomCode && room != null && _state.value.isConnected) {
+            refreshMediaPermissionsAndAudioRoute(
+                hasMicPermission = hasMicPermission,
+                hasCameraPermission = hasCameraPermission,
+                shouldEnableVideo = enableVideo && hasCameraPermission,
+                isMuted = pendingIsMuted
+            )
             return Result.success(Unit)
         }
 
@@ -136,22 +239,24 @@ class LiveKitCallingService(context: Context) {
         activeRoomCode = roomCode
 
         return try {
+            currentNoiseCancel = aiNoiseCancellation
+            currentAgcEnabled = autoGainControl
+            pendingHasMicPermission = hasMicPermission
+            pendingShouldEnableVideo = enableVideo && hasCameraPermission
+            pendingIsMuted = false
+
             rnnoiseProcessor.setEnabled(aiNoiseCancellation)
+            rnnoiseProcessor.setBalancedPreGain(if (autoGainControl) 0.78f else 0.90f)
             currentOpusEnabled = opusCodec
             currentLowData = lowData
             hadRemoteParticipant = false
             val opusProfile = resolveOpusProfile(opusCodec, lowData)
-            audioRouter.start { routeState, _ ->
-                _state.update {
-                    it.copy(
-                        speakerphoneOn = routeState.speakerphoneOn,
-                        earbudsConnected = routeState.earbudsConnected,
-                        activeAudioRouteLabel = routeState.activeLabel
-                    )
-                }
-                syncAudioSwitchSelection(routeState)
-            }
-            val initialRoute = audioRouter.routeState.value
+
+            startAudioSwitchCleanly()
+            val devices = audioSwitchHandler.availableAudioDevices
+            val selectedDevice = audioSwitchHandler.selectedAudioDevice
+            updateRouteStateFromAudioSwitch(devices, selectedDevice)
+
             _state.update {
                 it.copy(
                     configStatus = status,
@@ -159,11 +264,10 @@ class LiveKitCallingService(context: Context) {
                     isConnecting = true,
                     isConnected = false,
                     currentNetworkQuality = if (lowData) NetworkQuality.LOW_DATA else NetworkQuality.GOOD,
-                    speakerphoneOn = initialRoute.speakerphoneOn,
-                    earbudsConnected = initialRoute.earbudsConnected,
-                    activeAudioRouteLabel = initialRoute.activeLabel,
                     aiNoiseCancellation = aiNoiseCancellation,
+                    rnnoiseProcessorActive = aiNoiseCancellation && rnnoiseProcessor.isEnabled(),
                     autoGainControl = autoGainControl,
+                    localMicTrackPublished = false,
                     opusCodecEnabled = opusProfile.enabled,
                     opusBitrateBps = opusProfile.bitrateBps,
                     opusDtxEnabled = opusProfile.dtx,
@@ -189,37 +293,23 @@ class LiveKitCallingService(context: Context) {
                     dtx = opusProfile.dtx
                 )
             )
-            val switchHandler = AudioSwitchHandler(appContext).apply {
-                audioMode = AudioManager.MODE_IN_COMMUNICATION
-                preferredDeviceList = listOf(
-                    AudioDevice.BluetoothHeadset::class.java,
-                    AudioDevice.WiredHeadset::class.java,
-                    AudioDevice.Speakerphone::class.java,
-                    AudioDevice.Earpiece::class.java
-                )
-            }
-            val listener: (List<AudioDevice>, AudioDevice?) -> Unit = { devices, selected ->
-                val handlerHasEarbuds = devices.any {
-                    it is AudioDevice.BluetoothHeadset || it is AudioDevice.WiredHeadset
-                }
-                if (handlerHasEarbuds != audioRouter.routeState.value.earbudsConnected) {
-                    audioRouter.refreshFromHardware()
-                }
-                syncAudioSwitchSelection(audioRouter.routeState.value, selected)
-            }
-            audioDeviceChangeListener = listener
-            switchHandler.registerAudioDeviceChangeListener(listener)
-            audioHandler = switchHandler
             val overrides = LiveKitOverrides(
                 audioOptions = AudioOptions(
-                    audioHandler = switchHandler,
+                    audioOutputType = AudioType.CallAudioType(),
+                    audioHandler = audioSwitchHandler,
+                    javaAudioDeviceModuleCustomizer = { builder ->
+                        builder.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                        builder.setUseHardwareAcousticEchoCanceler(true)
+                        builder.setUseHardwareNoiseSuppressor(aiNoiseCancellation)
+                    },
                     audioProcessorOptions = AudioProcessorOptions(
                         capturePostProcessor = rnnoiseProcessor,
-                        capturePostBypass = false
+                        capturePostBypass = !aiNoiseCancellation
                     )
                 )
             )
             val lkRoom = LiveKit.create(appContext, roomOptions, overrides = overrides)
+            lkRoom.audioProcessingController.setBypassForCapturePostProcessing(!aiNoiseCancellation)
             room = lkRoom
 
             eventsJob?.cancel()
@@ -236,11 +326,11 @@ class LiveKitCallingService(context: Context) {
                 participantName = displayName
             )
 
-            val shouldEnableVideo = enableVideo && hasCameraPermission
+            // Defer microphone/camera publishing strictly until RoomEvent.Connected arrives.
             val connectOptions = ConnectOptions(
                 autoSubscribe = true,
-                audio = hasMicPermission,
-                video = shouldEnableVideo
+                audio = false,
+                video = false
             )
 
             lkRoom.connect(
@@ -249,14 +339,6 @@ class LiveKitCallingService(context: Context) {
                 options = connectOptions
             )
 
-            if (hasMicPermission) {
-                runCatching { lkRoom.localParticipant.setMicrophoneEnabled(true) }
-            }
-            if (shouldEnableVideo) {
-                runCatching { lkRoom.localParticipant.setCameraEnabled(true) }
-            }
-
-            syncTracksFromRoom(lkRoom)
             val remoteCount = lkRoom.remoteParticipants.size.coerceAtMost(3)
             if (remoteCount > 0) hadRemoteParticipant = true
             _state.update {
@@ -277,25 +359,95 @@ class LiveKitCallingService(context: Context) {
         }
     }
 
+    private fun scheduleMicPublishAfterConnected(activeRoom: Room) {
+        micPublishJob?.cancel()
+        micPublishJob = scope.launch {
+            if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            startAudioSwitchCleanly()
+
+            if (pendingHasMicPermission && !pendingIsMuted) {
+                runCatching {
+                    activeRoom.localParticipant.setMicrophoneEnabled(true)
+                }
+                // Retry check if the local microphone track has not finished publishing yet
+                for (attempt in 1..3) {
+                    delay(450L)
+                    if (room !== activeRoom || !_state.value.isConnected || pendingIsMuted) break
+                    val publishedTrack = activeRoom.localParticipant
+                        .getTrackPublication(Track.Source.MICROPHONE)
+                        ?.track as? LocalAudioTrack
+                    if (publishedTrack != null) {
+                        publishedTrack.enabled = true
+                        break
+                    }
+                    Log.w(TAG, "Local mic track not published yet (attempt $attempt); retrying...")
+                    runCatching {
+                        if (attempt < 2) {
+                            activeRoom.localParticipant.setMicrophoneEnabled(true)
+                        } else {
+                            val fallbackTrack = activeRoom.localParticipant.createAudioTrack(
+                                options = LocalAudioTrackOptions(
+                                    noiseSuppression = currentNoiseCancel,
+                                    echoCancellation = true,
+                                    autoGainControl = currentAgcEnabled,
+                                    highPassFilter = true,
+                                    typingNoiseDetection = true
+                                )
+                            )
+                            fallbackTrack.enabled = true
+                            activeRoom.localParticipant.publishAudioTrack(fallbackTrack)
+                        }
+                    }
+                }
+            }
+
+            if (pendingShouldEnableVideo && room === activeRoom && _state.value.isConnected) {
+                runCatching { activeRoom.localParticipant.setCameraEnabled(true) }
+            }
+            syncTracksFromRoom(activeRoom)
+        }
+    }
+
     fun initVideoRenderer(renderer: SurfaceViewRenderer) {
         val activeRoom = room ?: return
         runCatching { activeRoom.initVideoRenderer(renderer) }
     }
 
     fun setMicrophoneMuted(muted: Boolean) {
+        pendingIsMuted = muted
         val activeRoom = room ?: return
         scope.launch {
             runCatching { activeRoom.localParticipant.setMicrophoneEnabled(!muted) }
+            syncTracksFromRoom(activeRoom)
         }
     }
 
     fun setVideoEnabled(enabled: Boolean) {
+        pendingShouldEnableVideo = enabled
         val activeRoom = room ?: return
         scope.launch {
             runCatching {
                 activeRoom.localParticipant.setCameraEnabled(enabled)
                 syncTracksFromRoom(activeRoom)
             }
+        }
+    }
+
+    fun refreshMediaPermissionsAndAudioRoute(
+        hasMicPermission: Boolean,
+        hasCameraPermission: Boolean,
+        shouldEnableVideo: Boolean,
+        isMuted: Boolean
+    ) {
+        pendingHasMicPermission = hasMicPermission
+        pendingShouldEnableVideo = shouldEnableVideo && hasCameraPermission
+        pendingIsMuted = isMuted
+        startAudioSwitchCleanly()
+        val activeRoom = room ?: return
+        if (_state.value.isConnected) {
+            scheduleMicPublishAfterConnected(activeRoom)
         }
     }
 
@@ -308,13 +460,22 @@ class LiveKitCallingService(context: Context) {
     }
 
     fun setSpeakerphone(enabled: Boolean) {
-        audioRouter.setSpeakerphone(enabled)
-        syncAudioSwitchSelection(audioRouter.routeState.value)
+        val devices = audioSwitchHandler.availableAudioDevices
+        val target = if (enabled) {
+            devices.firstOrNull { it is AudioDevice.Speakerphone }
+        } else {
+            devices.firstOrNull { it is AudioDevice.BluetoothHeadset }
+                ?: devices.firstOrNull { it is AudioDevice.WiredHeadset }
+                ?: devices.firstOrNull { it is AudioDevice.Earpiece }
+        }
+        if (target != null) {
+            audioSwitchHandler.selectDevice(target)
+        }
+        updateRouteStateFromAudioSwitch(devices, audioSwitchHandler.selectedAudioDevice ?: target)
     }
 
     fun toggleAudioRoute() {
-        val next = audioRouter.toggleSpeakerphone()
-        syncAudioSwitchSelection(next)
+        setSpeakerphone(!_state.value.speakerphoneOn)
     }
 
     fun updateLowData(lowData: Boolean) {
@@ -349,14 +510,21 @@ class LiveKitCallingService(context: Context) {
         currentlyMuted: Boolean,
         hasMicPermission: Boolean
     ) {
+        currentNoiseCancel = aiNoiseCancellation
+        currentAgcEnabled = autoGainControl
+        pendingIsMuted = currentlyMuted
+        pendingHasMicPermission = hasMicPermission
         rnnoiseProcessor.setEnabled(aiNoiseCancellation)
+        rnnoiseProcessor.setBalancedPreGain(if (autoGainControl) 0.78f else 0.90f)
         _state.update {
             it.copy(
                 aiNoiseCancellation = aiNoiseCancellation,
+                rnnoiseProcessorActive = aiNoiseCancellation && rnnoiseProcessor.isEnabled(),
                 autoGainControl = autoGainControl
             )
         }
         val activeRoom = room ?: return
+        activeRoom.audioProcessingController.setBypassForCapturePostProcessing(!aiNoiseCancellation)
         if (!hasMicPermission) return
         scope.launch {
             runCatching {
@@ -376,6 +544,7 @@ class LiveKitCallingService(context: Context) {
                 )
                 newAudioTrack.enabled = !currentlyMuted
                 lp.publishAudioTrack(newAudioTrack)
+                syncTracksFromRoom(activeRoom)
             }.onFailure { err ->
                 Log.w(TAG, "Audio processing update skipped: ${err.javaClass.simpleName}")
             }
@@ -383,6 +552,8 @@ class LiveKitCallingService(context: Context) {
     }
 
     fun disconnect() {
+        micPublishJob?.cancel()
+        micPublishJob = null
         eventsJob?.cancel()
         eventsJob = null
         activeRoomCode = null
@@ -392,20 +563,17 @@ class LiveKitCallingService(context: Context) {
             runCatching { activeRoom.disconnect() }
             runCatching { activeRoom.release() }
         }
-        audioDeviceChangeListener?.let { listener ->
-            runCatching { audioHandler?.unregisterAudioDeviceChangeListener(listener) }
-        }
-        audioDeviceChangeListener = null
-        runCatching { audioHandler?.stop() }
-        audioHandler = null
         hadRemoteParticipant = false
-        audioRouter.stop()
+        stopAudioSwitchCleanly()
         rnnoiseProcessor.release()
         val opusProfile = resolveOpusProfile(currentOpusEnabled, currentLowData)
         _state.update {
             LiveKitCallingState(
                 configStatus = LiveKitConfig.fromBuildConfig(),
                 aiNoiseCancellation = rnnoiseProcessor.isEnabled(),
+                rnnoiseProcessorActive = false,
+                autoGainControl = currentAgcEnabled,
+                localMicTrackPublished = false,
                 opusCodecEnabled = opusProfile.enabled,
                 opusBitrateBps = opusProfile.bitrateBps,
                 opusDtxEnabled = opusProfile.dtx,
@@ -429,7 +597,6 @@ class LiveKitCallingService(context: Context) {
         val activeRoom = room ?: return
         when (event) {
             is RoomEvent.Connected -> {
-                syncTracksFromRoom(activeRoom)
                 val remoteCount = activeRoom.remoteParticipants.size.coerceAtMost(3)
                 if (remoteCount > 0) hadRemoteParticipant = true
                 _state.update {
@@ -439,6 +606,7 @@ class LiveKitCallingService(context: Context) {
                         callStatusText = if (remoteCount == 0) "Ringing..." else "Connected (${remoteCount + 1}/4)"
                     )
                 }
+                scheduleMicPublishAfterConnected(activeRoom)
             }
             is RoomEvent.ParticipantConnected -> {
                 if (activeRoom.remoteParticipants.size <= 3) {
@@ -491,6 +659,7 @@ class LiveKitCallingService(context: Context) {
                         isConnecting = false,
                         isConnected = false,
                         localVideoTrack = null,
+                        localMicTrackPublished = false,
                         remoteVideoTracks = emptyMap(),
                         connectedPeerUids = emptySet(),
                         speakingParticipantUids = emptySet(),
@@ -507,6 +676,9 @@ class LiveKitCallingService(context: Context) {
         val localTrack = activeRoom.localParticipant
             .getTrackPublication(Track.Source.CAMERA)
             ?.track as? VideoTrack
+        val localAudioPublished = activeRoom.localParticipant
+            .getTrackPublication(Track.Source.MICROPHONE)
+            ?.track != null
 
         val remotes = mutableMapOf<String, VideoTrack>()
         val peerIds = mutableSetOf<String>()
@@ -530,30 +702,12 @@ class LiveKitCallingService(context: Context) {
         _state.update {
             it.copy(
                 localVideoTrack = localTrack,
+                localMicTrackPublished = localAudioPublished,
+                rnnoiseProcessorActive = currentNoiseCancel && rnnoiseProcessor.isEnabled(),
                 remoteVideoTracks = remotes,
                 connectedPeerUids = peerIds,
                 participantNames = names
             )
-        }
-    }
-
-    private fun syncAudioSwitchSelection(
-        target: CallAudioRouteState,
-        currentSelected: AudioDevice? = audioHandler?.selectedAudioDevice
-    ) {
-        val handler = audioHandler ?: return
-        val available = handler.availableAudioDevices
-        if (available.isEmpty()) return
-
-        val desired = when (target.route) {
-            CallAudioRoute.EARBUDS -> available.firstOrNull { it is AudioDevice.BluetoothHeadset }
-                ?: available.firstOrNull { it is AudioDevice.WiredHeadset }
-            CallAudioRoute.SPEAKER -> available.firstOrNull { it is AudioDevice.Speakerphone }
-            CallAudioRoute.EARPIECE -> available.firstOrNull { it is AudioDevice.Earpiece }
-        }
-
-        if (desired != null && desired != currentSelected) {
-            runCatching { handler.selectDevice(desired) }
         }
     }
 

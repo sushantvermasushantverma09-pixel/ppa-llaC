@@ -1,8 +1,10 @@
 package com.example.rtc
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -83,7 +85,6 @@ fun resolveAutoCallAudioRoute(
 
 fun isEarbudOrHeadsetDeviceType(type: Int): Boolean {
     if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
         type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
         type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
     ) {
@@ -103,9 +104,7 @@ fun isEarbudOrHeadsetDeviceType(type: Int): Boolean {
 }
 
 fun isBluetoothEarbudDeviceType(type: Int): Boolean {
-    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-    ) {
+    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
         return true
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -119,7 +118,8 @@ fun isBluetoothEarbudDeviceType(type: Int): Boolean {
 /**
  * Automatically routes QuadCall audio to connected Bluetooth/wired earbuds when present,
  * and falls back directly to the device speakerphone when no earbuds are connected.
- * Hot-plugging or disconnecting earbuds mid-call immediately re-evaluates and switches routes.
+ * Manages voice-communication AudioFocus and respects Android 12+ vs legacy AudioManager APIs
+ * without mixing conflicting deprecated calls on Android 12+.
  */
 class CallAudioRouter(context: Context) {
 
@@ -131,9 +131,16 @@ class CallAudioRouter(context: Context) {
     private var previousEarbudsConnected: Boolean? = null
     private var manualSpeakerOverride: Boolean? = null
     private var onRouteChanged: ((CallAudioRouteState, Boolean) -> Unit)? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val _routeState = MutableStateFlow(CallAudioRouteState())
     val routeState: StateFlow<CallAudioRouteState> = _routeState.asStateFlow()
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (focusChange == AudioManager.AUDIOFOCUS_GAIN && isStarted) {
+            evaluateAndApply(resetOverrideOnHardwareChange = false)
+        }
+    }
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
@@ -149,11 +156,14 @@ class CallAudioRouter(context: Context) {
 
     @Synchronized
     fun start(onRouteChanged: ((state: CallAudioRouteState, hardwareChanged: Boolean) -> Unit)? = null) {
-        this.onRouteChanged = onRouteChanged
+        if (onRouteChanged != null) {
+            this.onRouteChanged = onRouteChanged
+        }
         if (!isStarted) {
             isStarted = true
             previousEarbudsConnected = null
             manualSpeakerOverride = null
+            requestVoiceCommunicationFocus()
             runCatching {
                 audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
             }.onFailure { err ->
@@ -194,20 +204,60 @@ class CallAudioRouter(context: Context) {
         runCatching {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         }
+        abandonVoiceCommunicationFocus()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                if (audioManager.isBluetoothScoOn) {
+                    audioManager.stopBluetoothSco()
+                    audioManager.isBluetoothScoOn = false
+                }
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
             }
-            @Suppress("DEPRECATION")
-            if (audioManager.isBluetoothScoOn) {
-                audioManager.stopBluetoothSco()
-                audioManager.isBluetoothScoOn = false
-            }
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
         }
         _routeState.value = CallAudioRouteState()
+    }
+
+    private fun requestVoiceCommunicationFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "AudioFocus request skipped: ${err.message}")
+        }
+    }
+
+    private fun abandonVoiceCommunicationFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(audioFocusListener)
+            }
+        }
     }
 
     @Synchronized
@@ -216,8 +266,6 @@ class CallAudioRouter(context: Context) {
         val prevConnected = previousEarbudsConnected
         val hardwareChanged = prevConnected != null && prevConnected != earbuds.connected
         if (resetOverrideOnHardwareChange && hardwareChanged) {
-            // Connection state changed mid-call (earbuds plugged/paired OR removed):
-            // drop any manual override so audio automatically snaps to earbuds or speaker.
             manualSpeakerOverride = null
         }
         previousEarbudsConnected = earbuds.connected
@@ -232,6 +280,16 @@ class CallAudioRouter(context: Context) {
     }
 
     private fun detectConnectedEarbuds(): ConnectedEarbudsInfo {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commDevices = runCatching { audioManager.availableCommunicationDevices }.getOrDefault(emptyList())
+            val preferredCommEarbud = commDevices
+                .filter { isEarbudOrHeadsetDeviceType(it.type) }
+                .minByOrNull { devicePriority(it.type) }
+            if (preferredCommEarbud != null) {
+                return deviceInfoToEarbudsInfo(preferredCommEarbud)
+            }
+        }
+
         val outputDevices = runCatching {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         }.getOrDefault(emptyList())
@@ -241,26 +299,13 @@ class CallAudioRouter(context: Context) {
             .minByOrNull { devicePriority(it.type) }
 
         if (preferredEarbud != null) {
-            val rawProductName = preferredEarbud.productName?.toString()?.trim()
-            val label = when {
-                !rawProductName.isNullOrBlank() &&
-                    !rawProductName.equals(Build.MODEL, ignoreCase = true) -> rawProductName.take(18)
-                isBluetoothEarbudDeviceType(preferredEarbud.type) -> "Earbuds"
-                else -> "Headset"
-            }
-            return ConnectedEarbudsInfo(
-                connected = true,
-                displayLabel = label,
-                isBluetooth = isBluetoothEarbudDeviceType(preferredEarbud.type)
-            )
+            return deviceInfoToEarbudsInfo(preferredEarbud)
         }
 
-        // Legacy fallback check if AudioDeviceInfo missed a wired headset
         @Suppress("DEPRECATION")
         val legacyWired = runCatching { audioManager.isWiredHeadsetOn }.getOrDefault(false)
         @Suppress("DEPRECATION")
-        val legacyBtSco = runCatching { audioManager.isBluetoothScoOn || audioManager.isBluetoothA2dpOn }
-            .getOrDefault(false)
+        val legacyBtSco = runCatching { audioManager.isBluetoothScoOn }.getOrDefault(false)
 
         return when {
             legacyBtSco -> ConnectedEarbudsInfo(connected = true, displayLabel = "Earbuds", isBluetooth = true)
@@ -269,9 +314,26 @@ class CallAudioRouter(context: Context) {
         }
     }
 
+    private fun deviceInfoToEarbudsInfo(device: AudioDeviceInfo): ConnectedEarbudsInfo {
+        val rawProductName = device.productName?.toString()?.trim()
+        val label = when {
+            !rawProductName.isNullOrBlank() &&
+                !rawProductName.equals(Build.MODEL, ignoreCase = true) -> rawProductName.take(18)
+            isBluetoothEarbudDeviceType(device.type) -> "Earbuds"
+            else -> "Headset"
+        }
+        return ConnectedEarbudsInfo(
+            connected = true,
+            displayLabel = label,
+            isBluetooth = isBluetoothEarbudDeviceType(device.type)
+        )
+    }
+
     private fun applyPlatformAudioRoute(target: CallAudioRouteState) {
         runCatching {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val commDevices = audioManager.availableCommunicationDevices
@@ -279,37 +341,36 @@ class CallAudioRouter(context: Context) {
                     CallAudioRoute.EARBUDS -> commDevices
                         .filter { isEarbudOrHeadsetDeviceType(it.type) }
                         .minByOrNull { devicePriority(it.type) }
+                        ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     CallAudioRoute.SPEAKER -> commDevices
                         .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     CallAudioRoute.EARPIECE -> commDevices
                         .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
 
-                if (chosen != null) {
+                if (chosen != null && audioManager.communicationDevice?.id != chosen.id) {
                     val ok = audioManager.setCommunicationDevice(chosen)
                     if (!ok) {
                         Log.w(TAG, "setCommunicationDevice(${chosen.type}) returned false")
                     }
-                } else if (target.route == CallAudioRoute.EARBUDS) {
-                    audioManager.clearCommunicationDevice()
                 }
+                return@runCatching
             }
 
-            // Legacy & OEM fallback routing so speakerphone is guaranteed ON when earbuds absent,
-            // and guaranteed OFF when earbuds are connected.
+            // Pre-Android 12 legacy routing
             when (target.route) {
                 CallAudioRoute.EARBUDS -> {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = false
                     val hasBtEarbuds = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                         .any { it.isSink && isBluetoothEarbudDeviceType(it.type) }
-                    if (hasBtEarbuds && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    if (hasBtEarbuds) {
                         @Suppress("DEPRECATION")
                         if (!audioManager.isBluetoothScoOn) {
                             audioManager.isBluetoothScoOn = true
                             audioManager.startBluetoothSco()
                         }
-                    } else if (!hasBtEarbuds) {
+                    } else {
                         @Suppress("DEPRECATION")
                         if (audioManager.isBluetoothScoOn) {
                             audioManager.stopBluetoothSco()
@@ -318,23 +379,19 @@ class CallAudioRouter(context: Context) {
                     }
                 }
                 CallAudioRoute.SPEAKER -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                        @Suppress("DEPRECATION")
-                        if (audioManager.isBluetoothScoOn) {
-                            audioManager.stopBluetoothSco()
-                            audioManager.isBluetoothScoOn = false
-                        }
+                    @Suppress("DEPRECATION")
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
                     }
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = true
                 }
                 CallAudioRoute.EARPIECE -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                        @Suppress("DEPRECATION")
-                        if (audioManager.isBluetoothScoOn) {
-                            audioManager.stopBluetoothSco()
-                            audioManager.isBluetoothScoOn = false
-                        }
+                    @Suppress("DEPRECATION")
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
                     }
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = false
@@ -359,7 +416,6 @@ class CallAudioRouter(context: Context) {
         }
         if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET) return 3
         if (type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) return 4
-        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return 5
         return 99
     }
 

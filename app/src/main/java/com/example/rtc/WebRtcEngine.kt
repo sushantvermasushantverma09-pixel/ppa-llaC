@@ -1,17 +1,27 @@
 package com.example.rtc
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.data.model.NetworkQuality
 import com.example.data.model.SignalType
 import com.example.data.model.WebRtcSignal
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -20,6 +30,7 @@ import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
+import org.webrtc.ExternalAudioProcessingFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -47,8 +58,10 @@ data class RtcEngineState(
     val isFrontCamera: Boolean = true,
     val aiNoiseCancellationActive: Boolean = true,
     val autoGainControlActive: Boolean = true,
+    val localAudioTrackPublished: Boolean = false,
     val opusCodecActive: Boolean = true,
-    val spatialAudioActive: Boolean = true
+    val spatialAudioActive: Boolean = true,
+    val rnnoiseTelemetry: RnnoiseTelemetry = RnnoiseTelemetry()
 )
 
 class WebRtcEngine(
@@ -58,11 +71,15 @@ class WebRtcEngine(
     private val appContext = context.applicationContext
     private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val audioRouter = CallAudioRouter(appContext)
+    private val rnnoiseProcessor = RnnoiseAudioProcessor()
+    private var telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var telemetryJob: Job? = null
 
     val eglBase: EglBase = EglBase.create()
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
+    private var audioProcessingFactory: ExternalAudioProcessingFactory? = null
     private var localAudioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
     private var localVideoSource: VideoSource? = null
@@ -70,10 +87,17 @@ class WebRtcEngine(
     private var videoCapturer: CameraVideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
 
+    private data class QueuedSignal(
+        val signal: WebRtcSignal,
+        val onConsumed: (String) -> Unit
+    )
+
     private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
     private val remoteAudioTracks = ConcurrentHashMap<String, AudioTrack>()
     private val pendingRemoteIce = ConcurrentHashMap<String, MutableList<IceCandidate>>()
     private val processedSignalIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingSignalLock = Any()
+    private val pendingSignalsBeforeInit = mutableListOf<QueuedSignal>()
 
     private var localUid: String = ""
     private var isAudioMuted: Boolean = false
@@ -100,13 +124,16 @@ class WebRtcEngine(
         if (existingFactory != null) {
             opusCodecEnabled = opusCodec
             lowDataMode = lowData
+            audioRouter.refreshFromHardware()
             val updatedQuality = evaluateAdaptiveNetworkQuality(lowData)
+            var addedNewLocalTrack = false
             if (hasMicPermission && localAudioTrack == null) {
                 setupLocalAudio(existingFactory, aiNoiseCancellation, autoGainControl)
                 localAudioTrack?.let { track ->
                     peerConnections.values.forEach { pc ->
                         runCatching { pc.addTrack(track, listOf("quadcall_media")) }
                     }
+                    addedNewLocalTrack = true
                 }
             }
             if (hasCameraPermission && localVideoTrack == null) {
@@ -115,9 +142,17 @@ class WebRtcEngine(
                     peerConnections.values.forEach { pc ->
                         runCatching { pc.addTrack(track, listOf("quadcall_media")) }
                     }
+                    addedNewLocalTrack = true
                 }
             }
             peerConnections.values.forEach { applyBitrateToPeer(it, updatedQuality) }
+            if (addedNewLocalTrack) {
+                peerConnections.forEach { (peerId, pc) ->
+                    if (pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                        createAndSendOffer(peerId, pc)
+                    }
+                }
+            }
             _state.update {
                 it.copy(
                     opusCodecActive = opusCodec,
@@ -129,6 +164,7 @@ class WebRtcEngine(
             updateVideoEnabled(enableVideo && hasCameraPermission)
             return
         }
+        RingtoneController.stopAllActiveRinging()
         localUid = localUserId
         lowDataMode = lowData
         opusCodecEnabled = opusCodec
@@ -151,17 +187,86 @@ class WebRtcEngine(
                 .createInitializationOptions()
         )
 
+        val commAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
         val adm = JavaAudioDeviceModule.builder(appContext)
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setAudioAttributes(commAttributes)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(aiNoiseCancellation)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                    Log.w(TAG, "AudioRecord init error: $errorMessage")
+                }
+
+                override fun onWebRtcAudioRecordStartError(
+                    errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                    errorMessage: String?
+                ) {
+                    Log.w(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                }
+
+                override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                    Log.w(TAG, "AudioRecord runtime error: $errorMessage")
+                }
+            })
+            .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                    Log.w(TAG, "AudioTrack init error: $errorMessage")
+                }
+
+                override fun onWebRtcAudioTrackStartError(
+                    errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                    errorMessage: String?
+                ) {
+                    Log.w(TAG, "AudioTrack start error ($errorCode): $errorMessage")
+                }
+
+                override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                    Log.w(TAG, "AudioTrack runtime error: $errorMessage")
+                }
+            })
             .createAudioDeviceModule()
         audioDeviceModule = adm
 
         val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
 
+        rnnoiseProcessor.setEnabled(aiNoiseCancellation)
+        rnnoiseProcessor.setBalancedPreGain(if (autoGainControl) 0.78f else 0.90f)
+        val extProcessingFactory = ExternalAudioProcessingFactory().apply {
+            setCapturePostProcessing(object : ExternalAudioProcessingFactory.AudioProcessing {
+                override fun initialize(sampleRateHz: Int, numChannels: Int) {
+                    rnnoiseProcessor.initializeAudioProcessing(sampleRateHz, numChannels)
+                }
+
+                override fun reset(newRate: Int) {
+                    rnnoiseProcessor.resetAudioProcessing(newRate)
+                }
+
+                override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer?) {
+                    if (buffer != null) {
+                        rnnoiseProcessor.processAudio(numBands, numFrames, buffer)
+                    }
+                }
+            })
+            setBypassFlagForCapturePost(!aiNoiseCancellation)
+        }
+        audioProcessingFactory = extProcessingFactory
+
+        telemetryJob?.cancel()
+        telemetryJob = telemetryScope.launch {
+            rnnoiseProcessor.telemetry.collectLatest { tel ->
+                _state.update { it.copy(rnnoiseTelemetry = tel) }
+            }
+        }
+
         val factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
+            .setAudioProcessingFactory(extProcessingFactory)
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
@@ -191,6 +296,15 @@ class WebRtcEngine(
                 spatialAudioActive = spatialAudio
             )
         }
+
+        val queuedSignals = synchronized(pendingSignalLock) {
+            val copy = pendingSignalsBeforeInit.toList()
+            pendingSignalsBeforeInit.clear()
+            copy
+        }
+        queuedSignals.forEach { item ->
+            handleIncomingSignal(item.signal, item.onConsumed)
+        }
     }
 
     private fun setupLocalAudio(
@@ -208,6 +322,12 @@ class WebRtcEngine(
             )
             mandatory.add(
                 MediaConstraints.KeyValuePair(
+                    "googExperimentalAutoGainControl",
+                    if (autoGainControl) "true" else "false"
+                )
+            )
+            mandatory.add(
+                MediaConstraints.KeyValuePair(
                     "googNoiseSuppression",
                     if (aiNoiseCancellation) "true" else "false"
                 )
@@ -218,6 +338,13 @@ class WebRtcEngine(
                     if (aiNoiseCancellation) "true" else "false"
                 )
             )
+            mandatory.add(
+                MediaConstraints.KeyValuePair(
+                    "googExperimentalNoiseSuppression",
+                    if (aiNoiseCancellation) "true" else "false"
+                )
+            )
+            mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
         }
         val aSource = factory.createAudioSource(audioConstraints)
@@ -226,6 +353,7 @@ class WebRtcEngine(
         }
         localAudioSource = aSource
         localAudioTrack = aTrack
+        _state.update { it.copy(localAudioTrackPublished = true) }
     }
 
     private fun setupCameraCapture(factory: PeerConnectionFactory, startCapture: Boolean) {
@@ -289,7 +417,10 @@ class WebRtcEngine(
     ): PeerConnection? {
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun4.l.google.com:19302").createIceServer()
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -302,12 +433,23 @@ class WebRtcEngine(
                 if (newState == PeerConnection.IceConnectionState.CONNECTED ||
                     newState == PeerConnection.IceConnectionState.COMPLETED
                 ) {
+                    audioRouter.refreshFromHardware()
                     _state.update { it.copy(connectedPeerUids = it.connectedPeerUids + remoteUid) }
                 } else if (newState == PeerConnection.IceConnectionState.DISCONNECTED ||
                     newState == PeerConnection.IceConnectionState.FAILED ||
                     newState == PeerConnection.IceConnectionState.CLOSED
                 ) {
                     _state.update { it.copy(connectedPeerUids = it.connectedPeerUids - remoteUid) }
+                    if (newState == PeerConnection.IceConnectionState.FAILED) {
+                        peerConnections[remoteUid]?.let { activePc ->
+                            if (localUid < remoteUid &&
+                                activePc.signalingState() == PeerConnection.SignalingState.STABLE
+                            ) {
+                                runCatching { activePc.restartIce() }
+                                createAndSendOffer(remoteUid, activePc)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -345,6 +487,7 @@ class WebRtcEngine(
                         }
                     }
                     is AudioTrack -> {
+                        runCatching { track.setEnabled(true) }
                         remoteAudioTracks[remoteUid] = track
                         applySpatialGain(remoteUid, track, spatialSlot)
                     }
@@ -380,38 +523,44 @@ class WebRtcEngine(
     }
 
     fun handleIncomingSignal(signal: WebRtcSignal, onConsumed: (String) -> Unit) {
+        val factory = peerConnectionFactory
+        if (factory == null) {
+            synchronized(pendingSignalLock) {
+                if (pendingSignalsBeforeInit.none { it.signal.id == signal.id }) {
+                    pendingSignalsBeforeInit.add(QueuedSignal(signal, onConsumed))
+                }
+            }
+            return
+        }
         if (!processedSignalIds.add(signal.id)) return
-        val factory = peerConnectionFactory ?: return
         val fromUid = signal.fromUid
         val pc = peerConnections[fromUid] ?: createPeerConnection(factory, fromUid, 1) ?: return
 
         when (signal.parsedType) {
             SignalType.OFFER -> {
-                if (pc.signalingState() == PeerConnection.SignalingState.CLOSED) return
+                val state = pc.signalingState()
+                if (state == PeerConnection.SignalingState.CLOSED) return
                 val sdp = SessionDescription(SessionDescription.Type.OFFER, signal.payload)
-                pc.setRemoteDescription(object : SimpleSdpObserver() {
-                    override fun onSetSuccess() {
-                        drainPendingIce(fromUid, pc)
-                        val constraints = MediaConstraints().apply {
-                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
-                        }
-                        pc.createAnswer(object : SimpleSdpObserver() {
-                            override fun onCreateSuccess(desc: SessionDescription?) {
-                                if (desc == null) return
-                                val rewrittenSdp = prioritizeOpusInSdp(desc.description, opusCodecEnabled, lowDataMode)
-                                val updatedDesc = SessionDescription(desc.type, rewrittenSdp)
-                                pc.setLocalDescription(object : SimpleSdpObserver() {
-                                    override fun onSetSuccess() {
-                                        onSignalToSend(fromUid, SignalType.ANSWER, updatedDesc.description, null, null)
-                                    }
-                                }, updatedDesc)
+                if (state == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                    // Deterministic glare resolution: larger UID is polite and rolls back local offer.
+                    if (localUid > fromUid) {
+                        val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
+                        pc.setLocalDescription(object : SimpleSdpObserver() {
+                            override fun onSetSuccess() {
+                                acceptOfferAndSendAnswer(fromUid, pc, sdp)
                             }
-                        }, constraints)
+                        }, rollback)
                     }
-                }, sdp)
+                    onConsumed(signal.id)
+                    return
+                }
+                acceptOfferAndSendAnswer(fromUid, pc, sdp)
             }
             SignalType.ANSWER -> {
+                if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                    onConsumed(signal.id)
+                    return
+                }
                 val sdp = SessionDescription(SessionDescription.Type.ANSWER, signal.payload)
                 pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
@@ -433,6 +582,34 @@ class WebRtcEngine(
             }
         }
         onConsumed(signal.id)
+    }
+
+    private fun acceptOfferAndSendAnswer(
+        fromUid: String,
+        pc: PeerConnection,
+        offerSdp: SessionDescription
+    ) {
+        pc.setRemoteDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+                drainPendingIce(fromUid, pc)
+                val constraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
+                }
+                pc.createAnswer(object : SimpleSdpObserver() {
+                    override fun onCreateSuccess(desc: SessionDescription?) {
+                        if (desc == null) return
+                        val rewrittenSdp = prioritizeOpusInSdp(desc.description, opusCodecEnabled, lowDataMode)
+                        val updatedDesc = SessionDescription(desc.type, rewrittenSdp)
+                        pc.setLocalDescription(object : SimpleSdpObserver() {
+                            override fun onSetSuccess() {
+                                onSignalToSend(fromUid, SignalType.ANSWER, updatedDesc.description, null, null)
+                            }
+                        }, updatedDesc)
+                    }
+                }, constraints)
+            }
+        }, offerSdp)
     }
 
     private fun drainPendingIce(peerUid: String, pc: PeerConnection) {
@@ -505,12 +682,15 @@ class WebRtcEngine(
 
     @Synchronized
     fun updateNoiseCancellation(enabled: Boolean) {
+        rnnoiseProcessor.setEnabled(enabled)
+        audioProcessingFactory?.setBypassFlagForCapturePost(!enabled)
         _state.update { it.copy(aiNoiseCancellationActive = enabled) }
         recreateLocalAudioTrack(enabled, _state.value.autoGainControlActive)
     }
 
     @Synchronized
     fun updateAutoGainControl(enabled: Boolean) {
+        rnnoiseProcessor.setBalancedPreGain(if (enabled) 0.78f else 0.90f)
         _state.update { it.copy(autoGainControlActive = enabled) }
         recreateLocalAudioTrack(_state.value.aiNoiseCancellationActive, enabled)
     }
@@ -613,6 +793,9 @@ class WebRtcEngine(
 
     @Synchronized
     fun release() {
+        synchronized(pendingSignalLock) {
+            pendingSignalsBeforeInit.clear()
+        }
         peerConnections.keys.toList().forEach { closePeerConnection(it) }
         processedSignalIds.clear()
         runCatching { videoCapturer?.stopCapture() }
@@ -630,6 +813,11 @@ class WebRtcEngine(
         localAudioSource = null
         runCatching { audioDeviceModule?.release() }
         audioDeviceModule = null
+        runCatching { audioProcessingFactory?.destroy() }
+        audioProcessingFactory = null
+        telemetryJob?.cancel()
+        telemetryJob = null
+        rnnoiseProcessor.release()
         runCatching { peerConnectionFactory?.dispose() }
         peerConnectionFactory = null
         audioRouter.stop()

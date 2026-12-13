@@ -838,7 +838,19 @@ class QuadCallRepository(
                 .snapshots()
                 .map { qs ->
                     qs.toObjects(WebRtcSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.createdAt?.seconds ?: 0L }
+                        .sortedWith(
+                            compareBy<WebRtcSignal>(
+                                { it.createdAt?.seconds ?: Long.MAX_VALUE },
+                                { it.createdAt?.nanoseconds ?: Int.MAX_VALUE },
+                                {
+                                    when (it.parsedType) {
+                                        SignalType.OFFER -> 0
+                                        SignalType.ANSWER -> 1
+                                        SignalType.ICE -> 2
+                                    }
+                                }
+                            )
+                        )
                 }
                 .guardFirestoreErrors(OperationType.LIST, path, uid)
         )

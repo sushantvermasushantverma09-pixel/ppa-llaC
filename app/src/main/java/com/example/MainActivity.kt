@@ -373,6 +373,7 @@ private fun AuthenticatedQuadCallApp(
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
     val liveKitState by viewModel.liveKitState.collectAsStateWithLifecycle()
+    val audioDiagnostics by viewModel.audioDiagnostics.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -695,6 +696,8 @@ private fun AuthenticatedQuadCallApp(
                             userEmail = userEmail,
                             linkedPhoneNumber = profile?.phoneNumber,
                             liveKitConfigStatus = liveKitState.configStatus,
+                            audioDiagnostics = audioDiagnostics,
+                            onRefreshAudioDiagnostics = { viewModel.refreshAudioDiagnostics() },
                             onSetThemeMode = { viewModel.setThemeMode(it) },
                             onSetAiNoiseCancellation = { viewModel.setAiNoiseCancellation(it) },
                             onSetAutoGainControl = { viewModel.setAutoGainControl(it) },
@@ -745,6 +748,8 @@ private fun AuthenticatedQuadCallApp(
                             callState = activeCallState,
                             rtcState = rtcState,
                             liveKitState = liveKitState,
+                            audioDiagnostics = audioDiagnostics,
+                            onRefreshAudioDiagnostics = { viewModel.refreshAudioDiagnostics() },
                             eglBase = viewModel.rtcEngine.eglBase,
                             onInitLiveKitRenderer = { renderer ->
                                 viewModel.liveKitCallingService.initVideoRenderer(renderer)

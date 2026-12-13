@@ -28,9 +28,12 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.rtc.AudioAppliedDiagnostics
+import com.example.rtc.AudioDiagnosticsHelper
 import com.example.rtc.LiveKitCallingService
 import com.example.rtc.LiveKitCallingState
 import com.example.rtc.LiveKitConfigStatus
+import com.example.rtc.RingtoneController
 import com.example.rtc.RtcEngineState
 import com.example.rtc.WebRtcEngine
 import com.example.service.CallNotificationAction
@@ -220,6 +223,36 @@ class QuadCallViewModel(
     val liveKitCallingService: LiveKitCallingService = LiveKitCallingService(appContext)
     val liveKitState: StateFlow<LiveKitCallingState> = liveKitCallingService.state
 
+    private val _audioDiagnosticsRefreshTick = MutableStateFlow(0)
+    val audioDiagnostics: StateFlow<AudioAppliedDiagnostics> = combine(
+        liveKitCallingService.state,
+        rtcEngine.state,
+        preferences,
+        _audioDiagnosticsRefreshTick
+    ) { lk, rtc, prefs, _ ->
+        AudioDiagnosticsHelper.readSnapshot(
+            context = appContext,
+            liveKitState = lk,
+            rtcState = rtc,
+            aiNoiseCancellationPref = prefs.aiNoiseCancellation,
+            autoGainControlPref = prefs.autoGainControl
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        AudioDiagnosticsHelper.readSnapshot(
+            context = appContext,
+            liveKitState = liveKitCallingService.state.value,
+            rtcState = rtcEngine.state.value,
+            aiNoiseCancellationPref = preferences.value.aiNoiseCancellation,
+            autoGainControlPref = preferences.value.autoGainControl
+        )
+    )
+
+    fun refreshAudioDiagnostics() {
+        _audioDiagnosticsRefreshTick.update { it + 1 }
+    }
+
     private var liveKitConnectJob: Job? = null
 
     init {
@@ -286,12 +319,18 @@ class QuadCallViewModel(
 
     private fun observeRnnoiseTelemetry() {
         viewModelScope.launch {
-            liveKitCallingService.state.collectLatest { lkState ->
-                val attenuation = if (preferences.value.aiNoiseCancellation) {
+            combine(
+                liveKitCallingService.state,
+                rtcEngine.state
+            ) { lkState, rtcState ->
+                if (!preferences.value.aiNoiseCancellation) {
+                    0
+                } else if (lkState.isActive) {
                     lkState.rnnoiseTelemetry.attenuationDb
                 } else {
-                    0
+                    rtcState.rnnoiseTelemetry.attenuationDb
                 }
+            }.collectLatest { attenuation ->
                 _activeCallState.update { it.copy(noiseSuppressionDb = attenuation) }
             }
         }
@@ -367,7 +406,12 @@ class QuadCallViewModel(
             _activeCallState.update {
                 it.copy(
                     noiseSuppressionDb = if (enabled) {
-                        liveKitCallingService.state.value.rnnoiseTelemetry.attenuationDb.takeIf { db -> db < 0 } ?: -24
+                        val activeDb = if (liveKitCallingService.state.value.isActive) {
+                            liveKitCallingService.state.value.rnnoiseTelemetry.attenuationDb
+                        } else {
+                            rtcEngine.state.value.rnnoiseTelemetry.attenuationDb
+                        }
+                        activeDb.takeIf { db -> db < 0 } ?: -24
                     } else {
                         0
                     }
@@ -878,7 +922,37 @@ class QuadCallViewModel(
         hasMicPermission: Boolean,
         hasCameraPermission: Boolean
     ) {
-        if (activeRoomCode == roomCode && roomObserverJob != null) return
+        // Synchronously stop any ringing MediaPlayer and abandon ringtone AudioFocus before touching LiveKit/WebRTC.
+        CallNotificationService.stopRingtoneAndDismiss(appContext)
+        RingtoneController.stopAllActiveRinging()
+
+        if (activeRoomCode == roomCode && roomObserverJob != null) {
+            val prefs = preferences.value
+            val currentRoom = _activeCallState.value.room
+            val isVideo = currentRoom?.parsedCallMode == CallMode.VIDEO
+            if (liveKitCallingService.state.value.isActive) {
+                liveKitCallingService.refreshMediaPermissionsAndAudioRoute(
+                    hasMicPermission = hasMicPermission,
+                    hasCameraPermission = hasCameraPermission,
+                    shouldEnableVideo = isVideo && _activeCallState.value.localVideoEnabled,
+                    isMuted = _activeCallState.value.localMuted
+                )
+            } else if (rtcEngine.state.value.isInitialized) {
+                rtcEngine.startSession(
+                    localUserId = currentUserId,
+                    enableVideo = isVideo,
+                    hasMicPermission = hasMicPermission,
+                    hasCameraPermission = hasCameraPermission,
+                    aiNoiseCancellation = prefs.aiNoiseCancellation,
+                    autoGainControl = prefs.autoGainControl,
+                    opusCodec = prefs.opusCodecEnabled,
+                    spatialAudio = prefs.spatialAudio,
+                    lowData = prefs.lowDataMode
+                )
+                currentRoom?.participantUids?.let { rtcEngine.syncMeshPeers(it) }
+            }
+            return
+        }
         activeRoomCode = roomCode
         val prefs = preferences.value
 
@@ -987,8 +1061,8 @@ class QuadCallViewModel(
 
         signalObserverJob?.cancel()
         signalObserverJob = viewModelScope.launch {
-            repository.observeIncomingSignals(roomCode, currentUserId).collectLatest { signals ->
-                if (liveKitCallingService.state.value.isActive) return@collectLatest
+            repository.observeIncomingSignals(roomCode, currentUserId).collect { signals ->
+                if (liveKitCallingService.state.value.isActive) return@collect
                 signals.forEach { sig ->
                     rtcEngine.handleIncomingSignal(sig) { consumedId ->
                         viewModelScope.launch {

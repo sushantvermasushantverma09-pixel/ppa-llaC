@@ -62,7 +62,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import com.example.R
 import com.example.data.model.AppPreferences
 import com.example.data.model.ThemeMode
+import com.example.rtc.AudioAppliedDiagnostics
 import com.example.rtc.LiveKitConfigStatus
+import com.example.ui.components.AudioAppliedSettingsCard
 import com.example.ui.components.BackgroundCallReadinessDialog
 import com.example.util.BackgroundCallReadinessHelper
 
@@ -72,6 +74,8 @@ fun SettingsScreen(
     userEmail: String?,
     linkedPhoneNumber: String?,
     liveKitConfigStatus: LiveKitConfigStatus,
+    audioDiagnostics: AudioAppliedDiagnostics = AudioAppliedDiagnostics(),
+    onRefreshAudioDiagnostics: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAiNoiseCancellation: (Boolean) -> Unit,
     onSetAutoGainControl: (Boolean) -> Unit,
@@ -98,6 +102,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 readinessStatus = BackgroundCallReadinessHelper.readStatus(context)
+                onRefreshAudioDiagnostics()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -231,6 +236,12 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // Live Audio Applied Settings Diagnostic Card
+        AudioAppliedSettingsCard(
+            diagnostics = audioDiagnostics,
+            onRefresh = onRefreshAudioDiagnostics
+        )
 
         // Background Notification & High-Volume Ringtone System
         Card(

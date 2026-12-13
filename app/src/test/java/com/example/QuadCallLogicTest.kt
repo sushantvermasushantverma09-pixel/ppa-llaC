@@ -1,5 +1,7 @@
 package com.example
 
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
 import com.example.data.model.CallMode
@@ -8,12 +10,15 @@ import com.example.data.model.NetworkQuality
 import com.example.data.model.RoomStatus
 import com.example.data.model.SignalType
 import com.example.data.model.ThemeMode
+import com.example.rtc.AudioAppliedDiagnostics
+import com.example.rtc.AudioDiagnosticsHelper
 import com.example.rtc.CallAudioRoute
 import com.example.rtc.ConnectedEarbudsInfo
 import com.example.rtc.LiveKitAccessTokenGenerator
 import com.example.rtc.LiveKitConfig
 import com.example.rtc.LiveKitConfigStatus
 import com.example.rtc.RnnoiseAudioProcessor
+import com.example.rtc.isEarbudOrHeadsetDeviceType
 import com.example.rtc.prioritizeOpusInSdp
 import com.example.rtc.resolveAutoCallAudioRoute
 import com.example.rtc.resolveOpusProfile
@@ -32,6 +37,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -437,6 +443,194 @@ class QuadCallLogicTest {
 
         assertNull(FcmCallPayloadParser.parse(emptyMap()))
         assertNull(FcmCallPayloadParser.parse(mapOf("type" to "unknown_event")))
+    }
+
+    @Test
+    fun `communication headset filter ignores a2dp media sink and accepts sco and wired`() {
+        assertFalse(isEarbudOrHeadsetDeviceType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+        assertTrue(isEarbudOrHeadsetDeviceType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertTrue(isEarbudOrHeadsetDeviceType(AudioDeviceInfo.TYPE_WIRED_HEADSET))
+        assertTrue(isEarbudOrHeadsetDeviceType(AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+    }
+
+    @Test
+    fun `rnnoise preserves quiet speech without swallowing voice`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+
+        val buffer = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var peakOut = 0
+        repeat(6) { block ->
+            buffer.clear()
+            for (i in 0 until 480) {
+                val sampleIdx = block * 480 + i
+                // Quiet voice around ~600 amplitude (~-34 dBFS)
+                val sample = (600.0 * sin(2.0 * PI * 320.0 * sampleIdx / 48_000.0)).roundToInt().toShort()
+                buffer.putShort(sample)
+            }
+            buffer.flip()
+            processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+            val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            while (reader.remaining() >= 2) {
+                val amp = abs(reader.short.toInt())
+                if (amp > peakOut) peakOut = amp
+            }
+        }
+
+        // Voice should remain clearly audible (> 200 peak), not crushed by noise gate
+        assertTrue("Expected audible output >= 200, was $peakOut", peakOut >= 200)
+        processor.release()
+    }
+
+    @Test
+    fun `rnnoise suppresses stationary background noise and preserves speech afterward`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+
+        val buffer = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var lastNoiseRms = 0.0
+        var speechPeak = 0
+
+        // 15 frames of broadband background hiss / fan noise (~1500 peak)
+        var seed = 1234567L
+        repeat(15) {
+            buffer.clear()
+            var sq = 0.0
+            for (i in 0 until 480) {
+                seed = (seed * 1664525L + 1013904223L) and 0xFFFFFFFFL
+                val noise = (((seed ushr 16).toInt() and 0xFFFF) - 32768) / 22.0
+                val sample = noise.roundToInt().coerceIn(-32768, 32767).toShort()
+                sq += sample * sample
+                buffer.putShort(sample)
+            }
+            buffer.flip()
+            processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+
+            val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            var outSq = 0.0
+            while (reader.remaining() >= 2) {
+                val s = reader.short.toDouble()
+                outSq += s * s
+            }
+            lastNoiseRms = kotlin.math.sqrt(outSq / 480.0)
+        }
+
+        // Background noise RMS should be strongly attenuated (< 250)
+        assertTrue("Expected suppressed background RMS < 250, was $lastNoiseRms", lastNoiseRms < 250.0)
+
+        // Follow with voiced speech (420 Hz formant + 840 Hz harmonic, amplitude ~6500)
+        repeat(8) { block ->
+            buffer.clear()
+            for (i in 0 until 480) {
+                val idx = block * 480 + i
+                val voice = 5000.0 * sin(2.0 * PI * 420.0 * idx / 48_000.0) +
+                    2200.0 * sin(2.0 * PI * 840.0 * idx / 48_000.0)
+                buffer.putShort(voice.roundToInt().coerceIn(-32768, 32767).toShort())
+            }
+            buffer.flip()
+            processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+
+            val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            while (reader.remaining() >= 2) {
+                val amp = abs(reader.short.toInt())
+                if (amp > speechPeak) speechPeak = amp
+            }
+        }
+
+        assertTrue("Expected crisp speech peak >= 2500, was $speechPeak", speechPeak >= 2500)
+        processor.release()
+    }
+
+    @Test
+    fun `rnnoise crushes pickup table thud and fast phone handling tap transients`() {
+        val processor = RnnoiseAudioProcessor { null }
+        processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+
+        val buffer = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var maxThudOut = 0
+
+        // Simulate putting phone down on table: loud 75 Hz thump (amplitude 10,000) across 6 frames
+        repeat(6) { block ->
+            buffer.clear()
+            for (i in 0 until 480) {
+                val idx = block * 480 + i
+                val thump = 10_000.0 * sin(2.0 * PI * 75.0 * idx / 48_000.0)
+                buffer.putShort(thump.roundToInt().coerceIn(-32768, 32767).toShort())
+            }
+            buffer.flip()
+            processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+            if (block >= 2) {
+                val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                while (reader.remaining() >= 2) {
+                    val amp = abs(reader.short.toInt())
+                    if (amp > maxThudOut) maxThudOut = amp
+                }
+            }
+        }
+
+        // 135 Hz HPF + rumble suppression should crush 10,000 amplitude thump well below 2,500
+        assertTrue("Expected thump attenuated < 2500, was $maxThudOut", maxThudOut < 2500)
+        processor.release()
+    }
+
+    @Test
+    fun `audio diagnostics helper formats Android audio modes and exposes safe defaults`() {
+        assertEquals("MODE_NORMAL", AudioDiagnosticsHelper.formatAudioMode(AudioManager.MODE_NORMAL))
+        assertEquals("MODE_RINGTONE", AudioDiagnosticsHelper.formatAudioMode(AudioManager.MODE_RINGTONE))
+        assertEquals("MODE_IN_CALL", AudioDiagnosticsHelper.formatAudioMode(AudioManager.MODE_IN_CALL))
+        assertEquals(
+            "MODE_IN_COMMUNICATION",
+            AudioDiagnosticsHelper.formatAudioMode(AudioManager.MODE_IN_COMMUNICATION)
+        )
+
+        val defaults = AudioAppliedDiagnostics()
+        assertEquals("Idle", defaults.transportLabel)
+        assertFalse(defaults.localMicTrackPublished)
+        assertTrue(defaults.rnnoiseProcessorActive)
+        assertTrue(defaults.agcEnabled)
+    }
+
+    @Test
+    fun `rnnoise balanced pre-gain limits over-amplification while keeping voice audible`() {
+        fun runSteadyPeak(preGain: Float): Int {
+            val processor = RnnoiseAudioProcessor { null }
+            processor.initializeAudioProcessing(sampleRateHz = 48_000, numChannels = 1)
+            processor.setBalancedPreGain(preGain)
+
+            val buffer = ByteBuffer.allocateDirect(480 * 2).order(ByteOrder.LITTLE_ENDIAN)
+            var peakOut = 0
+            repeat(6) { block ->
+                buffer.clear()
+                for (i in 0 until 480) {
+                    val idx = block * 480 + i
+                    val sample = (8000.0 * sin(2.0 * PI * 360.0 * idx / 48_000.0)).roundToInt().toShort()
+                    buffer.putShort(sample)
+                }
+                buffer.flip()
+                processor.processAudio(numBands = 1, numFrames = 480, buffer = buffer)
+                if (block >= 2) {
+                    val reader = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                    while (reader.remaining() >= 2) {
+                        val amp = abs(reader.short.toInt())
+                        if (amp > peakOut) peakOut = amp
+                    }
+                }
+            }
+            processor.release()
+            return peakOut
+        }
+
+        val peakAttenuated = runSteadyPeak(0.75f)
+        val peakFull = runSteadyPeak(1.0f)
+
+        assertTrue(
+            "Expected balanced pre-gain peak ($peakAttenuated) < full pre-gain peak ($peakFull)",
+            peakAttenuated < peakFull
+        )
+        assertTrue(
+            "Expected attenuated pre-gain voice in 2000..7000 range, was $peakAttenuated",
+            peakAttenuated in 2000..7000
+        )
     }
 
     private fun base64UrlDecode(input: String): ByteArray {

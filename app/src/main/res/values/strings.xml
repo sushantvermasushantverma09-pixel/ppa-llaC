@@ -30,4 +30,15 @@
     <string name="audio_route_earbuds">Earbuds</string>
     <string name="audio_route_speaker">Speaker</string>
     <string name="audio_route_phone">Phone</string>
+    <string name="audio_applied_settings_title">Audio Applied Settings</string>
+    <string name="audio_applied_settings_subtitle">Live hardware &amp; LiveKit audio pipeline telemetry</string>
+    <string name="audio_applied_transport_label">Transport</string>
+    <string name="audio_applied_mode_label">Audio Mode</string>
+    <string name="audio_applied_route_label">Audio Route</string>
+    <string name="audio_applied_hw_aec_ns_label">Hardware AEC / NS</string>
+    <string name="audio_applied_rnnoise_label">RNNoise Processor Active</string>
+    <string name="audio_applied_agc_label">Automatic Gain Control (AGC)</string>
+    <string name="audio_applied_mic_published_label">Local Mic Track Published</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_audio_info">Audio Info</string>
 </resources>
