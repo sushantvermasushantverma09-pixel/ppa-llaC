@@ -21,6 +21,16 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    val sendGridApiKey = System.getenv("SENDGRID_API_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: rootProject.file(".env").takeIf { it.exists() }?.readLines()
+        ?.firstOrNull { it.trim().startsWith("SENDGRID_API_KEY=") }
+        ?.substringAfter("=", "")
+        ?.trim()
+        ?.trim('"')
+        ?.takeIf { it.isNotEmpty() }
+      ?: ""
+    val escapedSendGridApiKey = sendGridApiKey.replace("\\", "\\\\").replace("\"", "\\\"")
+    buildConfigField("String", "SENDGRID_API_KEY", "\"$escapedSendGridApiKey\"")
     buildConfigField("String", "SENDGRID_FROM_EMAIL", "\"sushantquadcall@gmail.com\"")
 
     val targetAbi = providers.gradleProperty("targetAbi").orNull
@@ -97,6 +107,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("SENDGRID_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
