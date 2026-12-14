@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NoPhotography
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Tune
@@ -86,6 +87,8 @@ fun SettingsScreen(
     onSetLowDataMode: (Boolean) -> Unit,
     onSetHighVolumeRingtone: (Boolean) -> Unit,
     onSetVibrate: (Boolean) -> Unit,
+    onSetMessageNotifications: (Boolean) -> Unit = {},
+    onSetCallJoinLeaveSounds: (Boolean) -> Unit = {},
     onSetSettingsLocked: (Boolean) -> Unit = {},
     onTestIncomingAlert: () -> Unit,
     onLinkPhoneNumber: (String) -> Unit,
@@ -342,6 +345,26 @@ fun SettingsScreen(
                     enabled = controlsEnabled,
                     onCheckedChange = onSetVibrate,
                     testTag = "toggle_vibration"
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                SettingToggleRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = stringResource(R.string.settings_msg_notif_title),
+                    subtitle = stringResource(R.string.settings_msg_notif_subtitle),
+                    checked = preferences.messageNotificationsEnabled,
+                    enabled = controlsEnabled,
+                    onCheckedChange = onSetMessageNotifications,
+                    testTag = "toggle_message_notifications"
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                SettingToggleRow(
+                    icon = Icons.Rounded.Audiotrack,
+                    title = stringResource(R.string.settings_call_sounds_title),
+                    subtitle = stringResource(R.string.settings_call_sounds_subtitle),
+                    checked = preferences.callJoinLeaveSoundsEnabled,
+                    enabled = controlsEnabled,
+                    onCheckedChange = onSetCallJoinLeaveSounds,
+                    testTag = "toggle_call_join_leave_sounds"
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(

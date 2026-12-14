@@ -203,6 +203,8 @@
         "lowDataMode": { "type": "boolean", "description": "240p low-data bandwidth mode toggle" },
         "highVolumeRingtoneOverride": { "type": "boolean", "description": "Full-volume incoming call chime override" },
         "vibrateOnIncoming": { "type": "boolean", "description": "Haptic incoming ring vibration toggle" },
+        "messageNotificationsEnabled": { "type": "boolean", "description": "WhatsApp-style home/lock screen chat notifications toggle" },
+        "callJoinLeaveSoundsEnabled": { "type": "boolean", "description": "Play tuk join and khat leave sounds in active calls" },
         "settingsLocked": { "type": "boolean", "description": "Prevents accidental edits to saved settings when true" },
         "chatWallpaperUri": { "type": "string", "description": "Optional chat background wallpaper URI" },
         "chatMusicUri": { "type": "string", "description": "Optional chat background audio URI" },
@@ -223,6 +225,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MessageAlert": {
+      "title": "MessageAlert",
+      "description": "Real-time incoming chat message alert triggering WhatsApp-style home/lock screen notifications",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "description": "Deterministic sorted pair chat ID" },
+        "messageId": { "type": "string", "description": "Source chat message ID for deduplication" },
+        "senderUid": { "type": "string", "description": "Sender Firebase Auth UID" },
+        "senderName": { "type": "string", "description": "Sender display name for notification banner" },
+        "recipientUid": { "type": "string", "description": "Recipient Firebase Auth UID" },
+        "text": { "type": "string", "description": "Message preview text" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" }
+      },
+      "required": ["chatId", "messageId", "senderUid", "senderName", "recipientUid", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -265,6 +282,10 @@
     "/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "1:1 messages between two authenticated QuadCall users"
+    },
+    "/message_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/MessageAlert" },
+      "description": "Incoming chat message alert queue for real-time home/lock screen notifications"
     },
     "/users/{userId}/otp_challenges/{challengeId}": {
       "schema": { "$ref": "#/entities/EmailOtpChallenge" },

@@ -10,6 +10,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.ContactEntry
 import com.example.data.model.DialCodeMapping
 import com.example.data.model.InviteStatus
+import com.example.data.model.MessageAlert
 import com.example.data.model.NetworkQuality
 import com.example.data.model.PhoneHashMapping
 import com.example.data.model.RoomParticipant
@@ -275,6 +276,8 @@ class QuadCallRepository(
                     "lowDataMode" to prefs.lowDataMode,
                     "highVolumeRingtoneOverride" to prefs.highVolumeRingtoneOverride,
                     "vibrateOnIncoming" to prefs.vibrateOnIncoming,
+                    "messageNotificationsEnabled" to prefs.messageNotificationsEnabled,
+                    "callJoinLeaveSoundsEnabled" to prefs.callJoinLeaveSoundsEnabled,
                     "settingsLocked" to prefs.settingsLocked,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -292,6 +295,8 @@ class QuadCallRepository(
                     "lowDataMode" to prefs.lowDataMode,
                     "highVolumeRingtoneOverride" to prefs.highVolumeRingtoneOverride,
                     "vibrateOnIncoming" to prefs.vibrateOnIncoming,
+                    "messageNotificationsEnabled" to prefs.messageNotificationsEnabled,
+                    "callJoinLeaveSoundsEnabled" to prefs.callJoinLeaveSoundsEnabled,
                     "settingsLocked" to prefs.settingsLocked,
                     "chatWallpaperUri" to (wallpaper ?: FieldValue.delete()),
                     "chatMusicUri" to (music ?: FieldValue.delete()),
@@ -1122,7 +1127,11 @@ class QuadCallRepository(
         )
     }
 
-    suspend fun sendChatMessage(peerUid: String, rawText: String): Result<Unit> {
+    suspend fun sendChatMessage(
+        peerUid: String,
+        rawText: String,
+        senderDisplayName: String = ""
+    ): Result<Unit> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -1148,11 +1157,66 @@ class QuadCallRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            val cleanSenderName = senderDisplayName.trim()
+                .ifBlank {
+                    auth.currentUser?.displayName?.trim()
+                        ?: auth.currentUser?.email?.substringBefore("@")
+                        ?: "QuadCall User"
+                }
+                .take(60)
+            runCatching {
+                db.collection("message_alerts").document(msgRef.id).set(
+                    mapOf(
+                        "chatId" to chatId,
+                        "messageId" to msgRef.id,
+                        "senderUid" to uid,
+                        "senderName" to cleanSenderName,
+                        "recipientUid" to peerUid,
+                        "text" to text.take(500),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeIncomingMessageAlerts(userId: String): Flow<List<MessageAlert>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "message_alerts"
+        emitAll(
+            db.collection("message_alerts")
+                .whereEqualTo("recipientUid", uid)
+                .snapshots()
+                .map { qs ->
+                    qs.toObjects(MessageAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { alert ->
+                            (alert.createdAt?.seconds ?: 0L) * 1_000_000_000L +
+                                (alert.createdAt?.nanoseconds ?: 0)
+                        }
+                }
+                .guardFirestoreErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    suspend fun consumeMessageAlert(alertId: String): Result<Unit> {
+        if (alertId.isBlank()) return Result.success(Unit)
+        val path = "message_alerts/$alertId"
+        return try {
+            requireUserId()
+            db.collection("message_alerts").document(alertId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

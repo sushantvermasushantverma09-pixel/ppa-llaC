@@ -105,7 +105,9 @@ import com.example.data.model.CallMode
 import com.example.data.model.InviteStatus
 import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.service.ActiveChatTracker
 import com.example.service.CallNotificationService
+import com.example.service.ChatNotificationHelper
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.EmailOtpVerificationScreen
 import com.example.ui.auth.attemptAutoSignIn
@@ -168,9 +170,15 @@ private data class PendingCallIntent(
     val showIncomingPromptOnly: Boolean = false
 )
 
+private data class PendingChatIntent(
+    val peerUid: String,
+    val peerName: String
+)
+
 class MainActivity : ComponentActivity() {
 
     private var pendingCallIntent by mutableStateOf<PendingCallIntent?>(null)
+    private var pendingChatIntent by mutableStateOf<PendingChatIntent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -213,11 +221,23 @@ class MainActivity : ComponentActivity() {
                         prefsRepo = prefsRepo,
                         verifiedGoogleOtpSessionKey = prefs.verifiedGoogleOtpSessionKey,
                         pendingCallIntent = pendingCallIntent,
-                        onConsumePendingRoom = { pendingCallIntent = null }
+                        onConsumePendingRoom = { pendingCallIntent = null },
+                        pendingChatIntent = pendingChatIntent,
+                        onConsumePendingChat = { pendingChatIntent = null }
                     )
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ActiveChatTracker.isAppForeground = true
+    }
+
+    override fun onPause() {
+        ActiveChatTracker.isAppForeground = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -228,6 +248,21 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == ChatNotificationHelper.ACTION_OPEN_CHAT ||
+            intent.hasExtra(ChatNotificationHelper.EXTRA_CHAT_PEER_UID)
+        ) {
+            val chatPeerUid = intent.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_PEER_UID)
+            if (!chatPeerUid.isNullOrBlank()) {
+                val chatPeerName = intent.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_PEER_NAME)
+                    ?.takeIf { it.isNotBlank() } ?: "QuadCall Contact"
+                ChatNotificationHelper.dismissForPeer(applicationContext, chatPeerUid)
+                pendingChatIntent = PendingChatIntent(
+                    peerUid = chatPeerUid,
+                    peerName = chatPeerName
+                )
+                return
+            }
+        }
         val dataString = intent.dataString
         if (dataString != null) {
             val parsed = QrCodeHelper.parseInvitePayload(dataString)
@@ -269,7 +304,9 @@ private fun QuadCallRoot(
     prefsRepo: UserPreferencesRepository,
     verifiedGoogleOtpSessionKey: String?,
     pendingCallIntent: PendingCallIntent?,
-    onConsumePendingRoom: () -> Unit
+    onConsumePendingRoom: () -> Unit,
+    pendingChatIntent: PendingChatIntent?,
+    onConsumePendingChat: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -374,7 +411,9 @@ private fun QuadCallRoot(
                     userEmail = user.email,
                     prefsRepo = prefsRepo,
                     pendingCallIntent = pendingCallIntent,
-                    onConsumePendingRoom = onConsumePendingRoom
+                    onConsumePendingRoom = onConsumePendingRoom,
+                    pendingChatIntent = pendingChatIntent,
+                    onConsumePendingChat = onConsumePendingChat
                 )
             }
         }
@@ -387,7 +426,9 @@ private fun AuthenticatedQuadCallApp(
     userEmail: String?,
     prefsRepo: UserPreferencesRepository,
     pendingCallIntent: PendingCallIntent?,
-    onConsumePendingRoom: () -> Unit
+    onConsumePendingRoom: () -> Unit,
+    pendingChatIntent: PendingChatIntent?,
+    onConsumePendingChat: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -525,6 +566,20 @@ private fun AuthenticatedQuadCallApp(
                 }
             }
             onConsumePendingRoom()
+        }
+    }
+
+    LaunchedEffect(pendingChatIntent) {
+        if (pendingChatIntent != null) {
+            navController.navigate(
+                ChatThreadRoute(
+                    peerUid = pendingChatIntent.peerUid,
+                    peerName = pendingChatIntent.peerName
+                )
+            ) {
+                launchSingleTop = true
+            }
+            onConsumePendingChat()
         }
     }
 
@@ -982,6 +1037,15 @@ private fun AuthenticatedQuadCallApp(
 
                     composable<ChatThreadRoute> { backStackEntry ->
                         val route = backStackEntry.toRoute<ChatThreadRoute>()
+                        DisposableEffect(route.peerUid) {
+                            ActiveChatTracker.activeChatPeerUid = route.peerUid
+                            ChatNotificationHelper.dismissForPeer(context, route.peerUid)
+                            onDispose {
+                                if (ActiveChatTracker.activeChatPeerUid == route.peerUid) {
+                                    ActiveChatTracker.activeChatPeerUid = null
+                                }
+                            }
+                        }
                         val messagesFlow = remember(route.peerUid) {
                             viewModel.observeChatMessages(route.peerUid)
                         }
@@ -1046,6 +1110,8 @@ private fun AuthenticatedQuadCallApp(
                             onSetLowDataMode = { viewModel.setLowDataMode(it) },
                             onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
                             onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
+                            onSetMessageNotifications = { viewModel.setMessageNotificationsEnabled(it) },
+                            onSetCallJoinLeaveSounds = { viewModel.setCallJoinLeaveSoundsEnabled(it) },
                             onSetSettingsLocked = { viewModel.setSettingsLocked(it) },
                             onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
                             onLinkPhoneNumber = { raw -> viewModel.linkMyPhoneNumber(raw) },

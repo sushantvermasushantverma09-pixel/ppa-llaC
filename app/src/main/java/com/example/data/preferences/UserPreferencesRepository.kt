@@ -30,6 +30,8 @@ class UserPreferencesRepository(context: Context) {
         val LOW_DATA_MODE = booleanPreferencesKey("low_data_mode")
         val HIGH_VOLUME_RINGTONE = booleanPreferencesKey("high_volume_ringtone_override")
         val VIBRATE_ON_INCOMING = booleanPreferencesKey("vibrate_on_incoming")
+        val MESSAGE_NOTIFICATIONS_ENABLED = booleanPreferencesKey("message_notifications_enabled")
+        val CALL_JOIN_LEAVE_SOUNDS_ENABLED = booleanPreferencesKey("call_join_leave_sounds_enabled")
         val SETTINGS_LOCKED = booleanPreferencesKey("settings_locked")
         val CHAT_WALLPAPER_URI = stringPreferencesKey("chat_wallpaper_uri")
         val CHAT_MUSIC_URI = stringPreferencesKey("chat_music_uri")
@@ -64,6 +66,8 @@ class UserPreferencesRepository(context: Context) {
         lowDataMode = prefs[Keys.LOW_DATA_MODE] ?: false,
         highVolumeRingtoneOverride = prefs[Keys.HIGH_VOLUME_RINGTONE] ?: true,
         vibrateOnIncoming = prefs[Keys.VIBRATE_ON_INCOMING] ?: true,
+        messageNotificationsEnabled = prefs[Keys.MESSAGE_NOTIFICATIONS_ENABLED] ?: true,
+        callJoinLeaveSoundsEnabled = prefs[Keys.CALL_JOIN_LEAVE_SOUNDS_ENABLED] ?: true,
         settingsLocked = prefs[Keys.SETTINGS_LOCKED] ?: false,
         chatWallpaperUri = prefs[Keys.CHAT_WALLPAPER_URI]?.takeIf { it.isNotBlank() },
         chatMusicUri = prefs[Keys.CHAT_MUSIC_URI]?.takeIf { it.isNotBlank() },
@@ -96,6 +100,8 @@ class UserPreferencesRepository(context: Context) {
             lowDataMode = readBool("low_data_mode", Keys.LOW_DATA_MODE, false),
             highVolumeRingtoneOverride = readBool("high_volume_ringtone_override", Keys.HIGH_VOLUME_RINGTONE, true),
             vibrateOnIncoming = readBool("vibrate_on_incoming", Keys.VIBRATE_ON_INCOMING, true),
+            messageNotificationsEnabled = readBool("message_notifications_enabled", Keys.MESSAGE_NOTIFICATIONS_ENABLED, true),
+            callJoinLeaveSoundsEnabled = readBool("call_join_leave_sounds_enabled", Keys.CALL_JOIN_LEAVE_SOUNDS_ENABLED, true),
             settingsLocked = readBool("settings_locked", Keys.SETTINGS_LOCKED, false),
             chatWallpaperUri = readStr("chat_wallpaper_uri", Keys.CHAT_WALLPAPER_URI)?.takeIf { it.isNotBlank() },
             chatMusicUri = readStr("chat_music_uri", Keys.CHAT_MUSIC_URI)?.takeIf { it.isNotBlank() },
@@ -124,6 +130,8 @@ class UserPreferencesRepository(context: Context) {
             prefs[userBoolKey(uid, "low_data_mode")] = settings.lowDataMode
             prefs[userBoolKey(uid, "high_volume_ringtone_override")] = settings.highVolumeRingtoneOverride
             prefs[userBoolKey(uid, "vibrate_on_incoming")] = settings.vibrateOnIncoming
+            prefs[userBoolKey(uid, "message_notifications_enabled")] = settings.messageNotificationsEnabled
+            prefs[userBoolKey(uid, "call_join_leave_sounds_enabled")] = settings.callJoinLeaveSoundsEnabled
             prefs[userBoolKey(uid, "settings_locked")] = settings.settingsLocked
 
             val wallpaper = settings.chatWallpaperUri?.takeIf { it.isNotBlank() }
@@ -143,6 +151,8 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.LOW_DATA_MODE] = settings.lowDataMode
             prefs[Keys.HIGH_VOLUME_RINGTONE] = settings.highVolumeRingtoneOverride
             prefs[Keys.VIBRATE_ON_INCOMING] = settings.vibrateOnIncoming
+            prefs[Keys.MESSAGE_NOTIFICATIONS_ENABLED] = settings.messageNotificationsEnabled
+            prefs[Keys.CALL_JOIN_LEAVE_SOUNDS_ENABLED] = settings.callJoinLeaveSoundsEnabled
             prefs[Keys.SETTINGS_LOCKED] = settings.settingsLocked
             if (wallpaper == null) prefs.remove(Keys.CHAT_WALLPAPER_URI) else prefs[Keys.CHAT_WALLPAPER_URI] = wallpaper
             if (music == null) prefs.remove(Keys.CHAT_MUSIC_URI) else prefs[Keys.CHAT_MUSIC_URI] = music
@@ -225,6 +235,26 @@ class UserPreferencesRepository(context: Context) {
             userId?.takeIf { it.isNotBlank() }?.let { uid ->
                 prefs.claimLegacyOwnerIfUnset(uid)
                 prefs[userBoolKey(uid, "vibrate_on_incoming")] = enabled
+            }
+        }
+    }
+
+    suspend fun setMessageNotificationsEnabled(enabled: Boolean, userId: String? = null) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MESSAGE_NOTIFICATIONS_ENABLED] = enabled
+            userId?.takeIf { it.isNotBlank() }?.let { uid ->
+                prefs.claimLegacyOwnerIfUnset(uid)
+                prefs[userBoolKey(uid, "message_notifications_enabled")] = enabled
+            }
+        }
+    }
+
+    suspend fun setCallJoinLeaveSoundsEnabled(enabled: Boolean, userId: String? = null) {
+        dataStore.edit { prefs ->
+            prefs[Keys.CALL_JOIN_LEAVE_SOUNDS_ENABLED] = enabled
+            userId?.takeIf { it.isNotBlank() }?.let { uid ->
+                prefs.claimLegacyOwnerIfUnset(uid)
+                prefs[userBoolKey(uid, "call_join_leave_sounds_enabled")] = enabled
             }
         }
     }

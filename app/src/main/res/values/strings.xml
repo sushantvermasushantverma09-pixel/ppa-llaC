@@ -92,4 +92,10 @@
     <string name="settings_lock_subtitle">Freeze all saved settings so they cannot be changed accidentally</string>
     <string name="settings_locked_banner">Settings are locked — your saved configuration stays unchanged until you unlock</string>
     <string name="settings_locked_toast">Settings are locked. Unlock in Settings to make changes.</string>
+    <string name="notif_channel_messages_name">Chat Messages</string>
+    <string name="notif_channel_messages_desc">WhatsApp-style alerts for incoming messages on home and lock screens</string>
+    <string name="settings_msg_notif_title">Message Notifications</string>
+    <string name="settings_msg_notif_subtitle">Show incoming chat messages on home screen and lock screen like WhatsApp</string>
+    <string name="settings_call_sounds_title">Join &amp; Leave Call Sounds</string>
+    <string name="settings_call_sounds_subtitle">Play a crisp tuk sound when someone joins and a khat sound when someone leaves</string>
 </resources>

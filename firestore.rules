@@ -90,6 +90,8 @@ service cloud.firestore {
              data.highVolumeRingtoneOverride is bool &&
              data.vibrateOnIncoming is bool &&
              data.settingsLocked is bool &&
+             (!('messageNotificationsEnabled' in data) || data.messageNotificationsEnabled is bool) &&
+             (!('callJoinLeaveSoundsEnabled' in data) || data.callJoinLeaveSoundsEnabled is bool) &&
              (!('chatWallpaperUri' in data) || data.chatWallpaperUri == null || (data.chatWallpaperUri is string && data.chatWallpaperUri.size() <= 500)) &&
              (!('chatMusicUri' in data) || data.chatMusicUri == null || (data.chatMusicUri is string && data.chatMusicUri.size() <= 500)) &&
              isValidTimestamp(data.createdAt) &&
@@ -176,6 +178,16 @@ service cloud.firestore {
              data.senderUid in data.participantUids &&
              data.recipientUid in data.participantUids &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMessageAlert(data) {
+      return isValidChatId(data.chatId) &&
+             isValidId(data.messageId) &&
+             isValidId(data.senderUid) && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             isValidId(data.recipientUid) && data.recipientUid != request.auth.uid &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -283,6 +295,7 @@ service cloud.firestore {
                            'userId', 'themeMode', 'aiNoiseCancellation', 'autoGainControl',
                            'opusCodecEnabled', 'spatialAudio', 'lowDataMode',
                            'highVolumeRingtoneOverride', 'vibrateOnIncoming', 'settingsLocked',
+                           'messageNotificationsEnabled', 'callJoinLeaveSoundsEnabled',
                            'chatWallpaperUri', 'chatMusicUri', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidUserSettings(incoming(), userId);
@@ -298,6 +311,7 @@ service cloud.firestore {
                            'themeMode', 'aiNoiseCancellation', 'autoGainControl',
                            'opusCodecEnabled', 'spatialAudio', 'lowDataMode',
                            'highVolumeRingtoneOverride', 'vibrateOnIncoming', 'settingsLocked',
+                           'messageNotificationsEnabled', 'callJoinLeaveSoundsEnabled',
                            'chatWallpaperUri', 'chatMusicUri', 'updatedAt'
                          ]);
 
@@ -547,6 +561,34 @@ service cloud.firestore {
                        isValidChatId(chatId) &&
                        isValidId(messageId) &&
                        existing().senderUid == request.auth.uid;
+    }
+
+    // 7. Real-Time Chat Message Notification Alerts
+    match /message_alerts/{alertId} {
+      allow get: if isSignedIn() &&
+                    isValidId(alertId) &&
+                    (existing().recipientUid == request.auth.uid || existing().senderUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.recipientUid == request.auth.uid || resource.data.senderUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       incoming().keys().hasAll([
+                         'chatId', 'messageId', 'senderUid', 'senderName',
+                         'recipientUid', 'text', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'chatId', 'messageId', 'senderUid', 'senderName',
+                         'recipientUid', 'text', 'createdAt'
+                       ]) &&
+                       isValidMessageAlert(incoming());
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       (existing().recipientUid == request.auth.uid || existing().senderUid == request.auth.uid);
     }
   }
 }

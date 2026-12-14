@@ -266,3 +266,51 @@ exports.sendGoogleLoginOtp = onDocumentCreated(
   }
 );
 
+exports.sendChatMessagePush = onDocumentCreated(
+  {
+    document: "chats/{chatId}/messages/{messageId}",
+    database: DATABASE_ID,
+  },
+  async (event) => {
+    const msg = event.data?.data();
+    if (!msg) return;
+
+    const senderUid = String(msg.senderUid || "");
+    const recipientUid = String(msg.recipientUid || "");
+    const text = String(msg.text || "").trim();
+    if (!senderUid || !recipientUid || !text || senderUid === recipientUid) return;
+
+    const db = getFirestore(DATABASE_ID);
+    const [recipientSnap, senderSnap] = await Promise.all([
+      db.collection("users").doc(recipientUid).get(),
+      db.collection("users").doc(senderUid).get(),
+    ]);
+
+    const fcmToken = recipientSnap.data()?.fcmToken;
+    if (!fcmToken || typeof fcmToken !== "string") return;
+
+    const senderName = String(senderSnap.data()?.displayName || "QuadCall Message").slice(0, 60);
+
+    try {
+      await getMessaging().send({
+        token: fcmToken.trim(),
+        android: {
+          priority: "high",
+          ttl: 60 * 60 * 1000,
+        },
+        data: {
+          type: "chat_message",
+          chat_id: String(event.params.chatId || ""),
+          message_id: String(event.params.messageId || ""),
+          sender_uid: senderUid,
+          sender_name: senderName,
+          message_text: text.slice(0, 240),
+        },
+      });
+    } catch (err) {
+      logger.error("Failed to send chat message push", { recipientUid, err });
+      await clearStaleTokenIfInvalid(db, recipientUid, err);
+    }
+  }
+);
+

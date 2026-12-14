@@ -105,6 +105,8 @@ class LiveKitCallingService(context: Context) {
     private var pendingIsMuted: Boolean = false
     private var currentNoiseCancel: Boolean = true
     private var currentAgcEnabled: Boolean = true
+    private var joinLeaveSoundsEnabled: Boolean = true
+    private val soundNotifiedRemoteUids = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(LiveKitCallingState())
     val state: StateFlow<LiveKitCallingState> = _state.asStateFlow()
@@ -198,6 +200,10 @@ class LiveKitCallingService(context: Context) {
         return status
     }
 
+    fun setJoinLeaveSoundsEnabled(enabled: Boolean) {
+        joinLeaveSoundsEnabled = enabled
+    }
+
     suspend fun connectToRoom(
         roomCode: String,
         localUserId: String,
@@ -208,7 +214,8 @@ class LiveKitCallingService(context: Context) {
         aiNoiseCancellation: Boolean,
         autoGainControl: Boolean,
         opusCodec: Boolean = true,
-        lowData: Boolean
+        lowData: Boolean,
+        joinLeaveSoundsEnabled: Boolean = true
     ): Result<Unit> {
         val status = refreshConfigStatus()
         val config = (status as? LiveKitConfigStatus.Ready)?.config
@@ -239,6 +246,8 @@ class LiveKitCallingService(context: Context) {
         activeRoomCode = roomCode
 
         return try {
+            this.joinLeaveSoundsEnabled = joinLeaveSoundsEnabled
+            soundNotifiedRemoteUids.clear()
             currentNoiseCancel = aiNoiseCancellation
             currentAgcEnabled = autoGainControl
             pendingHasMicPermission = hasMicPermission
@@ -564,6 +573,7 @@ class LiveKitCallingService(context: Context) {
             runCatching { activeRoom.release() }
         }
         hadRemoteParticipant = false
+        soundNotifiedRemoteUids.clear()
         stopAudioSwitchCleanly()
         rnnoiseProcessor.release()
         val opusProfile = resolveOpusProfile(currentOpusEnabled, currentLowData)
@@ -598,7 +608,19 @@ class LiveKitCallingService(context: Context) {
         when (event) {
             is RoomEvent.Connected -> {
                 val remoteCount = activeRoom.remoteParticipants.size.coerceAtMost(3)
-                if (remoteCount > 0) hadRemoteParticipant = true
+                var playedInitialJoin = false
+                activeRoom.remoteParticipants.values.forEach { participant ->
+                    val uid = participant.identity?.value ?: participant.sid.value
+                    if (soundNotifiedRemoteUids.add(uid)) {
+                        playedInitialJoin = true
+                    }
+                }
+                if (remoteCount > 0) {
+                    hadRemoteParticipant = true
+                    if (playedInitialJoin && joinLeaveSoundsEnabled) {
+                        CallEventSoundPlayer.playJoinTuk()
+                    }
+                }
                 _state.update {
                     it.copy(
                         isConnecting = false,
@@ -609,16 +631,26 @@ class LiveKitCallingService(context: Context) {
                 scheduleMicPublishAfterConnected(activeRoom)
             }
             is RoomEvent.ParticipantConnected -> {
+                val uid = event.participant.identity?.value ?: event.participant.sid.value
+                val isNewJoin = soundNotifiedRemoteUids.add(uid)
                 if (activeRoom.remoteParticipants.size <= 3) {
                     hadRemoteParticipant = true
                     val remoteCount = activeRoom.remoteParticipants.size
                     _state.update {
                         it.copy(callStatusText = "Connected (${remoteCount + 1}/4)")
                     }
+                    if (isNewJoin && joinLeaveSoundsEnabled) {
+                        CallEventSoundPlayer.playJoinTuk()
+                    }
                     syncTracksFromRoom(activeRoom)
                 }
             }
             is RoomEvent.ParticipantDisconnected -> {
+                val uid = event.participant.identity?.value ?: event.participant.sid.value
+                val wasTracked = soundNotifiedRemoteUids.remove(uid)
+                if (wasTracked && joinLeaveSoundsEnabled) {
+                    CallEventSoundPlayer.playLeaveKhat()
+                }
                 syncTracksFromRoom(activeRoom)
                 val remaining = activeRoom.remoteParticipants.size.coerceAtMost(3)
                 _state.update {

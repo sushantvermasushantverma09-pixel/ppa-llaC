@@ -86,6 +86,8 @@ data class AppPreferences(
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,
     val vibrateOnIncoming: Boolean = true,
+    val messageNotificationsEnabled: Boolean = true,
+    val callJoinLeaveSoundsEnabled: Boolean = true,
     val settingsLocked: Boolean = false,
     val chatWallpaperUri: String? = null,
     val chatMusicUri: String? = null,
@@ -262,6 +264,19 @@ data class ChatMessage(
     val createdAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class MessageAlert(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val messageId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val recipientUid: String = "",
+    val text: String = "",
+    val createdAt: Timestamp? = null
+)
+
 enum class CallHistoryDirection {
     INCOMING,
     OUTGOING,
@@ -309,6 +324,8 @@ data class UserSettings(
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,
     val vibrateOnIncoming: Boolean = true,
+    val messageNotificationsEnabled: Boolean = true,
+    val callJoinLeaveSoundsEnabled: Boolean = true,
     val settingsLocked: Boolean = false,
     val chatWallpaperUri: String? = null,
     val chatMusicUri: String? = null,
@@ -327,6 +344,8 @@ data class UserSettings(
         lowDataMode = lowDataMode,
         highVolumeRingtoneOverride = highVolumeRingtoneOverride,
         vibrateOnIncoming = vibrateOnIncoming,
+        messageNotificationsEnabled = messageNotificationsEnabled,
+        callJoinLeaveSoundsEnabled = callJoinLeaveSoundsEnabled,
         settingsLocked = settingsLocked,
         chatWallpaperUri = chatWallpaperUri?.takeIf { it.isNotBlank() },
         chatMusicUri = chatMusicUri?.takeIf { it.isNotBlank() },

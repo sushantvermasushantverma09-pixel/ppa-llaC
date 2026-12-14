@@ -31,6 +31,7 @@ import com.example.data.model.UserProfile
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.rtc.AudioAppliedDiagnostics
 import com.example.rtc.AudioDiagnosticsHelper
+import com.example.rtc.CallEventSoundPlayer
 import com.example.rtc.LiveKitCallingService
 import com.example.rtc.LiveKitCallingState
 import com.example.rtc.LiveKitConfigStatus
@@ -40,6 +41,7 @@ import com.example.rtc.WebRtcEngine
 import com.example.service.CallNotificationAction
 import com.example.service.CallNotificationBus
 import com.example.service.CallNotificationService
+import com.example.service.ChatNotificationHelper
 import com.example.util.PhoneNumberHelper
 import com.example.util.PhonebookContactsHelper
 import com.example.util.WhatsAppInviteHelper
@@ -215,6 +217,8 @@ class QuadCallViewModel(
     private val participantObserverJobs = mutableMapOf<String, Job>()
     private val participantMap = mutableMapOf<String, RoomParticipant>()
     private val activeOutgoingInviteIds = mutableListOf<String>()
+    private var meshSoundRemotePeers: Set<String> = emptySet()
+    private var meshCallHadRemotePeer: Boolean = false
 
     val rtcEngine: WebRtcEngine = WebRtcEngine(appContext) { toUid, type, payload, sdpMid, sdpMLineIndex ->
         if (liveKitCallingService.state.value.isActive) return@WebRtcEngine
@@ -262,6 +266,7 @@ class QuadCallViewModel(
     private var liveKitConnectJob: Job? = null
 
     init {
+        ChatNotificationHelper.ensureMessageChannel(appContext)
         viewModelScope.launch {
             repository.ensureUserProfile().onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Failed to sync user profile")
@@ -273,6 +278,7 @@ class QuadCallViewModel(
         }
         observeAccountSettingsSync()
         observeIncomingAlertSideEffects()
+        observeIncomingChatMessageAlerts()
         observeNotificationActionBus()
         observeRnnoiseTelemetry()
         observeAudioRouteNotifications()
@@ -387,6 +393,53 @@ class QuadCallViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun observeIncomingChatMessageAlerts() {
+        viewModelScope.launch {
+            repository.observeIncomingMessageAlerts(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Message alerts listener skipped: ${error.localizedMessage}")
+                }
+                .collect { alerts ->
+                    val savedNames = (contacts.value as? UiState.Success)?.data
+                        ?.associate { it.contactUid to it.displayName }
+                        .orEmpty()
+                    val notifyEnabled = preferences.value.messageNotificationsEnabled
+                    alerts.forEach { alert ->
+                        if (alert.senderUid.isNotBlank() &&
+                            alert.senderUid != currentUserId &&
+                            alert.text.isNotBlank()
+                        ) {
+                            val resolvedName = savedNames[alert.senderUid]?.takeIf { it.isNotBlank() }
+                                ?: alert.senderName.takeIf { it.isNotBlank() }
+                                ?: "QuadCall Contact"
+                            val ts = alert.createdAt
+                            val tsMillis = if (ts != null) {
+                                ts.seconds * 1000L + (ts.nanoseconds / 1_000_000L)
+                            } else {
+                                System.currentTimeMillis()
+                            }
+                            ChatNotificationHelper.showIncomingMessageNotification(
+                                context = appContext,
+                                messageId = alert.messageId.ifBlank { alert.id },
+                                senderUid = alert.senderUid,
+                                senderName = resolvedName,
+                                messageText = alert.text,
+                                notificationsEnabled = notifyEnabled,
+                                timestampMillis = tsMillis
+                            )
+                        }
+                        viewModelScope.launch {
+                            repository.consumeMessageAlert(alert.id)
+                        }
+                    }
+                }
         }
     }
 
@@ -570,6 +623,25 @@ class QuadCallViewModel(
             persistUserSettingChange {
                 prefsRepository.setVibrateOnIncoming(enabled, currentUserId)
             }
+        }
+    }
+
+    fun setMessageNotificationsEnabled(enabled: Boolean) {
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setMessageNotificationsEnabled(enabled, currentUserId)
+            }
+        }
+    }
+
+    fun setCallJoinLeaveSoundsEnabled(enabled: Boolean) {
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setCallJoinLeaveSoundsEnabled(enabled, currentUserId)
+            }
+            liveKitCallingService.setJoinLeaveSoundsEnabled(enabled)
         }
     }
 
@@ -871,7 +943,7 @@ class QuadCallViewModel(
     fun sendChatMessage(peerUid: String, text: String) {
         if (text.isBlank()) return
         viewModelScope.launch {
-            repository.sendChatMessage(peerUid, text).onFailure { err ->
+            repository.sendChatMessage(peerUid, text, currentDisplayName()).onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Unable to send message")
             }
         }
@@ -1053,6 +1125,13 @@ class QuadCallViewModel(
             repository.observeRoom(roomCode).collectLatest { room ->
                 if (room == null || room.parsedStatus == RoomStatus.ENDED) {
                     if (room?.parsedStatus == RoomStatus.ENDED && activeRoomCode == roomCode) {
+                        if (!liveKitCallingService.state.value.isActive &&
+                            rtcEngine.state.value.isInitialized &&
+                            meshCallHadRemotePeer &&
+                            preferences.value.callJoinLeaveSoundsEnabled
+                        ) {
+                            CallEventSoundPlayer.playLeaveKhat()
+                        }
                         _toastEvents.tryEmit("Call room ended")
                         cleanupLocalCallSession()
                         _callEndedEvent.tryEmit(Unit)
@@ -1091,7 +1170,8 @@ class QuadCallViewModel(
                             aiNoiseCancellation = prefs.aiNoiseCancellation,
                             autoGainControl = prefs.autoGainControl,
                             opusCodec = prefs.opusCodecEnabled,
-                            lowData = prefs.lowDataMode
+                            lowData = prefs.lowDataMode,
+                            joinLeaveSoundsEnabled = prefs.callJoinLeaveSoundsEnabled
                         )
                         if (connectResult.isFailure && activeRoomCode == roomCode && !rtcEngine.state.value.isInitialized) {
                             _toastEvents.tryEmit("LiveKit unavailable; switching to E2EE mesh")
@@ -1145,7 +1225,21 @@ class QuadCallViewModel(
                 }
 
                 syncParticipantObservers(roomCode, room.participantUids)
+                val remoteMeshPeers = room.participantUids.filter { it != currentUserId }.toSet()
                 if (!liveKitCallingService.state.value.isActive) {
+                    if (rtcEngine.state.value.isInitialized) {
+                        val joinedMeshPeers = remoteMeshPeers - meshSoundRemotePeers
+                        val leftMeshPeers = meshSoundRemotePeers - remoteMeshPeers
+                        if (joinedMeshPeers.isNotEmpty()) {
+                            meshCallHadRemotePeer = true
+                            if (preferences.value.callJoinLeaveSoundsEnabled) {
+                                CallEventSoundPlayer.playJoinTuk()
+                            }
+                        } else if (leftMeshPeers.isNotEmpty() && preferences.value.callJoinLeaveSoundsEnabled) {
+                            CallEventSoundPlayer.playLeaveKhat()
+                        }
+                    }
+                    meshSoundRemotePeers = remoteMeshPeers
                     rtcEngine.syncMeshPeers(room.participantUids)
                 }
             }
@@ -1266,6 +1360,8 @@ class QuadCallViewModel(
 
     private fun cleanupLocalCallSession() {
         activeRoomCode = null
+        meshSoundRemotePeers = emptySet()
+        meshCallHadRemotePeer = false
         liveKitConnectJob?.cancel()
         liveKitConnectJob = null
         roomObserverJob?.cancel()

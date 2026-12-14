@@ -480,6 +480,8 @@ test("User settings isolate preferences to owner, validate schema, and protect i
       lowDataMode: true,
       highVolumeRingtoneOverride: false,
       vibrateOnIncoming: true,
+      messageNotificationsEnabled: true,
+      callJoinLeaveSoundsEnabled: true,
       settingsLocked: false,
       createdAt: past,
       updatedAt: past,
@@ -518,5 +520,55 @@ test("User settings isolate preferences to owner, validate schema, and protect i
       createdAt: new Date(Date.now() - 500),
       updatedAt: new Date(Date.now() - 500),
     })
+  );
+});
+
+test("Message alerts isolate incoming chat notifications to recipient and block spoofing", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const chatId = `${ALICE_UID}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("message_alerts").doc("msg_alert_1").set({
+      chatId,
+      messageId: "msg_alert_1",
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      recipientUid: BOB_UID,
+      text: "Hello Bob!",
+      createdAt: past,
+    })
+  );
+
+  // Recipient lists own alerts; Eve cannot read or spoof
+  await assertSucceeds(
+    bobDb.collection("message_alerts").where("recipientUid", "==", BOB_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("message_alerts").where("recipientUid", "==", BOB_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("message_alerts").doc("msg_alert_1").get()
+  );
+  await assertFails(
+    eveDb.collection("message_alerts").doc("msg_alert_2").set({
+      chatId,
+      messageId: "msg_alert_2",
+      senderUid: ALICE_UID,
+      senderName: "Spoof",
+      recipientUid: BOB_UID,
+      text: "Spoofed",
+      createdAt: past,
+    })
+  );
+
+  // Recipient consumes alert via delete; updates blocked
+  await assertFails(
+    bobDb.collection("message_alerts").doc("msg_alert_1").update({ text: "Edited" })
+  );
+  await assertSucceeds(
+    bobDb.collection("message_alerts").doc("msg_alert_1").delete()
   );
 });

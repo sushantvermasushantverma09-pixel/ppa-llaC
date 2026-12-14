@@ -33,6 +33,14 @@ sealed interface FcmCallEvent {
         val inviteId: String,
         val roomCode: String
     ) : FcmCallEvent
+
+    data class ChatMessage(
+        val chatId: String,
+        val messageId: String,
+        val senderUid: String,
+        val senderName: String,
+        val messageText: String
+    ) : FcmCallEvent
 }
 
 object FcmCallPayloadParser {
@@ -71,6 +79,19 @@ object FcmCallPayloadParser {
                 FcmCallEvent.CancelCall(
                     inviteId = data["invite_id"]?.trim().orEmpty(),
                     roomCode = data["room_code"]?.trim().orEmpty()
+                )
+            }
+
+            "chat_message" -> {
+                val senderUid = data["sender_uid"]?.trim().orEmpty()
+                val messageText = data["message_text"]?.trim().orEmpty()
+                if (senderUid.isEmpty() || messageText.isEmpty()) return null
+                FcmCallEvent.ChatMessage(
+                    chatId = data["chat_id"]?.trim().orEmpty(),
+                    messageId = data["message_id"]?.trim().orEmpty(),
+                    senderUid = senderUid,
+                    senderName = data["sender_name"]?.trim()?.takeIf { it.isNotEmpty() } ?: "QuadCall Message",
+                    messageText = messageText
                 )
             }
 
@@ -147,6 +168,26 @@ class QuadCallFirebaseService : FirebaseMessagingService() {
 
             is FcmCallEvent.CancelCall -> {
                 CallNotificationService.stopRingtoneAndDismiss(this)
+            }
+
+            is FcmCallEvent.ChatMessage -> {
+                val prefs = runCatching {
+                    val activeUid = Firebase.auth.currentUser?.uid
+                    runBlocking(Dispatchers.IO) {
+                        UserPreferencesRepository(applicationContext)
+                            .preferencesFlowForUser(activeUid)
+                            .firstOrNull()
+                    }
+                }.getOrNull()
+
+                ChatNotificationHelper.showIncomingMessageNotification(
+                    context = this,
+                    messageId = event.messageId,
+                    senderUid = event.senderUid,
+                    senderName = event.senderName,
+                    messageText = event.messageText,
+                    notificationsEnabled = prefs?.messageNotificationsEnabled ?: true
+                )
             }
 
             null -> Unit
