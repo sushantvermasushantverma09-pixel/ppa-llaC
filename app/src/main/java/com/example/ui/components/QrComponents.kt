@@ -135,7 +135,7 @@ fun QrInviteCard(
                 Text(
                     text = "ROOM CODE: ${roomCode.chunked(3).joinToString(" ")}",
                     style = MaterialTheme.typography.labelLarge,
-                    fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily,
+                    fontFamily = com.example.ui.theme.FiraCodeFontFamily,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )

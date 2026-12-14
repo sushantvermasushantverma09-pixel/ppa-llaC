@@ -25,82 +25,111 @@ data class QuadCallExtraColors(
     val cardBorder: Color,
     val answerGreen: Color,
     val endCallRed: Color,
-    val mutedText: Color
+    val mutedText: Color,
+    val glassSurface: Color,
+    val cyanGlow: Color
 )
 
 val LocalQuadCallColors = staticCompositionLocalOf {
     QuadCallExtraColors(
-        outgoingBubble = Color(0xFF3730A3),
-        incomingBubble = Color(0xFF1E293B),
-        cardBorder = Color(0xFF232D4B),
-        answerGreen = Color(0xFF16A34A),
-        endCallRed = Color(0xFFEF4444),
-        mutedText = Color(0xFF94A3B8)
+        outgoingBubble = GlassPrimaryContainer,
+        incomingBubble = GlassSurfaceContainerHigh,
+        cardBorder = GlassSecondary.copy(alpha = 0.45f),
+        answerGreen = CallAnswerGreen,
+        endCallRed = CallDeclineRed,
+        mutedText = GlassOnSurfaceVariant,
+        glassSurface = GlassSurfaceContainer.copy(alpha = 0.72f),
+        cyanGlow = GlassSecondary
     )
 }
 
-// Midnight Indigo & Cyan (Dark Theme)
-private val MidnightIndigoDarkScheme = darkColorScheme(
-    primary = Color(0xFF38BDF8),            // Electric Cyan Accent
-    onPrimary = Color(0xFF0B1020),          // Deep Navy text on Cyan buttons
-    primaryContainer = Color(0xFF3730A3),   // Deep Indigo
-    onPrimaryContainer = Color(0xFFF8FAFC),
-    secondary = Color(0xFF818CF8),          // Soft Indigo highlight
-    onSecondary = Color(0xFF0B1020),
-    background = Color(0xFF0B1020),         // Deep Navy Background
-    onBackground = Color(0xFFF8FAFC),       // Crisp White Text
-    surface = Color(0xFF141B2D),            // Card, Top Bar & Bottom Nav Surface
-    onSurface = Color(0xFFF8FAFC),
-    surfaceVariant = Color(0xFF1E293B),     // Search Bar & Secondary Cards
-    onSurfaceVariant = Color(0xFF94A3B8),   // Secondary Text
-    outline = Color(0xFF232D4B),            // Subtle Borders & Dividers
-    error = Color(0xFFEF4444),
-    onError = Color(0xFFFFFFFF)
+// QuadCall Futuristic Glassmorphism Dark Scheme
+private val GlassmorphismDarkScheme = darkColorScheme(
+    primary = GlassPrimary,
+    onPrimary = GlassOnPrimary,
+    primaryContainer = GlassPrimaryContainer,
+    onPrimaryContainer = GlassOnPrimaryContainer,
+    inversePrimary = GlassInversePrimary,
+    secondary = GlassSecondary,
+    onSecondary = GlassOnSecondary,
+    secondaryContainer = GlassSecondaryContainer,
+    onSecondaryContainer = GlassOnSecondaryContainer,
+    tertiary = GlassTertiary,
+    onTertiary = GlassOnTertiary,
+    tertiaryContainer = GlassTertiaryContainer,
+    onTertiaryContainer = GlassOnTertiaryContainer,
+    background = GlassBackground,
+    onBackground = GlassOnBackground,
+    surface = GlassSurfaceContainer,
+    onSurface = GlassOnSurface,
+    surfaceVariant = GlassSurfaceContainerHigh,
+    onSurfaceVariant = GlassOnSurfaceVariant,
+    surfaceContainerLowest = GlassSurfaceContainerLowest,
+    surfaceContainerLow = GlassSurfaceContainerLow,
+    surfaceContainer = GlassSurfaceContainer,
+    surfaceContainerHigh = GlassSurfaceContainerHigh,
+    surfaceContainerHighest = GlassSurfaceContainerHighest,
+    surfaceBright = GlassSurfaceBright,
+    outline = GlassOutline,
+    outlineVariant = GlassOutlineVariant,
+    inverseSurface = GlassInverseSurface,
+    inverseOnSurface = GlassInverseOnSurface,
+    error = GlassError,
+    onError = GlassOnError,
+    errorContainer = GlassErrorContainer,
+    onErrorContainer = GlassOnErrorContainer
 )
 
 // Clean Light Theme (for Light Mode toggle in Settings)
 private val QuadCallLightScheme = lightColorScheme(
-    primary = Color(0xFF0284C7),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF0F172A),
-    secondary = Color(0xFF4F46E5),
-    onSecondary = Color(0xFFFFFFFF),
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFE2E8F0),
+    primary = LightPrimary,
+    onPrimary = LightOnPrimary,
+    primaryContainer = LightPrimaryContainer,
+    onPrimaryContainer = LightOnPrimaryContainer,
+    secondary = LightSecondary,
+    onSecondary = LightOnSecondary,
+    secondaryContainer = LightSecondaryContainer,
+    onSecondaryContainer = LightOnSecondaryContainer,
+    tertiary = LightTertiary,
+    background = LightBackground,
+    onBackground = LightOnSurface,
+    surface = LightSurface,
+    onSurface = LightOnSurface,
+    surfaceVariant = LightSurfaceVariant,
+    onSurfaceVariant = LightOnSurfaceVariant,
+    outline = LightOutline,
     error = Color(0xFFDC2626),
     onError = Color(0xFFFFFFFF)
 )
 
 private val DarkExtraColors = QuadCallExtraColors(
-    outgoingBubble = Color(0xFF3730A3),     // Deep Indigo Outgoing Bubble
-    incomingBubble = Color(0xFF1E293B),     // Slate Incoming Bubble
-    cardBorder = Color(0xFF232D4B),
-    answerGreen = Color(0xFF16A34A),
-    endCallRed = Color(0xFFEF4444),
-    mutedText = Color(0xFF94A3B8)
+    outgoingBubble = GlassPrimaryContainer,
+    incomingBubble = GlassSurfaceContainerHigh,
+    cardBorder = GlassSecondary.copy(alpha = 0.45f),
+    answerGreen = CallAnswerGreen,
+    endCallRed = CallDeclineRed,
+    mutedText = GlassOnSurfaceVariant,
+    glassSurface = GlassSurfaceContainer.copy(alpha = 0.72f),
+    cyanGlow = GlassSecondary
 )
 
 private val LightExtraColors = QuadCallExtraColors(
-    outgoingBubble = Color(0xFF2563EB),
+    outgoingBubble = LightPrimary,
     incomingBubble = Color(0xFFFFFFFF),
-    cardBorder = Color(0xFFE2E8F0),
-    answerGreen = Color(0xFF16A34A),
+    cardBorder = LightOutline,
+    answerGreen = CallAnswerGreen,
     endCallRed = Color(0xFFDC2626),
-    mutedText = Color(0xFF64748B)
+    mutedText = LightOnSurfaceVariant,
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    cyanGlow = LightSecondary
 )
 
 val QuadCallShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
+    extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
+    medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -114,7 +143,7 @@ fun QuadCallTheme(
         ThemeMode.LIGHT -> false
     }
 
-    val colorScheme = if (useDarkTheme) MidnightIndigoDarkScheme else QuadCallLightScheme
+    val colorScheme = if (useDarkTheme) GlassmorphismDarkScheme else QuadCallLightScheme
     val extraColors = if (useDarkTheme) DarkExtraColors else LightExtraColors
 
     val view = LocalView.current

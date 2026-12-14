@@ -41,4 +41,23 @@
     <string name="audio_applied_mic_published_label">Local Mic Track Published</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_audio_info">Audio Info</string>
+    <string name="auth_welcome_back">Welcome Back</string>
+    <string name="auth_create_account">Create Account</string>
+    <string name="auth_login_subtitle">Sign in to continue your encrypted HD calls</string>
+    <string name="auth_signup_subtitle">Create your encrypted QuadCall account</string>
+    <string name="auth_email_or_phone_label">Email or Phone</string>
+    <string name="auth_email_placeholder">alex.chen@quadcall.io</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_password_placeholder">Enter your password</string>
+    <string name="auth_forgot_password">Forgot Password?</string>
+    <string name="auth_login_cta">LOGIN</string>
+    <string name="auth_signup_cta">SIGN UP</string>
+    <string name="auth_or">OR</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_no_account">Don\'t have an account?</string>
+    <string name="auth_has_account">Already have an account?</string>
+    <string name="auth_sign_up_link">Sign Up</string>
+    <string name="auth_login_link">Login</string>
+    <string name="auth_show_password">Show password</string>
+    <string name="auth_hide_password">Hide password</string>
 </resources>
