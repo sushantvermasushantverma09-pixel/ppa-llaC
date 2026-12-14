@@ -843,7 +843,7 @@ fun AuthScreen(
 }
 
 @Composable
-private fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
+internal fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "sphereFloat")
     val floatOffset by transition.animateFloat(
         initialValue = -6f,
@@ -956,7 +956,7 @@ private fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
+internal fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .shadow(

@@ -3,6 +3,8 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 
 initializeApp();
 
@@ -124,3 +126,143 @@ exports.cancelCallPush = onDocumentUpdated(
     }
   }
 );
+
+async function dispatchOtpEmail({ toEmail, otp }) {
+  const subject = `${otp} is your QuadCall login verification code`;
+  const textBody = `Your QuadCall Google login OTP is ${otp}. It expires in 10 minutes. If you did not request this, ignore this email.`;
+  const htmlBody = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0d1228;color:#dde1ff;border-radius:16px;">
+      <h2 style="margin:0 0 12px;color:#4cd7f6;">QuadCall Verification</h2>
+      <p style="margin:0 0 16px;color:#c3c6d7;">Enter this 6-digit OTP to finish signing in with Google:</p>
+      <div style="font-size:32px;font-weight:700;letter-spacing:8px;padding:14px 20px;background:#191e35;border:1px solid #4cd7f6;border-radius:12px;text-align:center;color:#ffffff;">
+        ${otp}
+      </div>
+      <p style="margin:16px 0 0;font-size:12px;color:#8d90a0;">This code expires in 10 minutes.</p>
+    </div>
+  `.trim();
+
+  const brevoKey = process.env.BREVO_API_KEY || "";
+  const resendKey = process.env.RESEND_API_KEY || "";
+  const fromEmail = process.env.OTP_FROM_EMAIL || process.env.SMTP_USER || "";
+
+  if (brevoKey && fromEmail) {
+    const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": brevoKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sender: { name: "QuadCall", email: fromEmail },
+        to: [{ email: toEmail }],
+        subject,
+        htmlContent: htmlBody,
+        textContent: textBody,
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Brevo API error ${resp.status}: ${errText}`);
+    }
+    return;
+  }
+
+  if (resendKey && fromEmail) {
+    const resp = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: `QuadCall <${fromEmail}>`,
+        to: [toEmail],
+        subject,
+        html: htmlBody,
+        text: textBody,
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Resend API error ${resp.status}: ${errText}`);
+    }
+    return;
+  }
+
+  const smtpUser = process.env.SMTP_USER || "";
+  const smtpPass = process.env.SMTP_PASS || "";
+  const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
+  const smtpPort = Number(process.env.SMTP_PORT || 465);
+
+  if (smtpUser && smtpPass) {
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+    await transporter.sendMail({
+      from: `QuadCall <${fromEmail || smtpUser}>`,
+      to: toEmail,
+      subject,
+      text: textBody,
+      html: htmlBody,
+    });
+    return;
+  }
+
+  throw new Error(
+    "Email provider not configured in Cloud Functions. Set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS."
+  );
+}
+
+exports.sendGoogleLoginOtp = onDocumentCreated(
+  {
+    document: "users/{userId}/otp_challenges/{challengeId}",
+    database: DATABASE_ID,
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const challenge = snap.data();
+    if (!challenge) return;
+
+    if (challenge.deliveryMode !== "CLOUD_FUNCTION" || challenge.status !== "PENDING") {
+      return;
+    }
+
+    const email = String(challenge.email || "").trim();
+    if (!email || !email.includes("@")) {
+      await snap.ref.update({
+        status: "FAILED",
+        errorMessage: "Valid email address missing on Google account.",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpSalt = crypto.randomBytes(16).toString("hex");
+    const otpHash = crypto.createHash("sha256").update(`${otp}:${otpSalt}`).digest("hex");
+    const expiresAtMillis = Date.now() + 10 * 60 * 1000;
+
+    try {
+      await dispatchOtpEmail({ toEmail: email, otp });
+      await snap.ref.update({
+        otpHash,
+        otpSalt,
+        expiresAtMillis,
+        status: "SENT",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } catch (err) {
+      logger.error("Failed to send Google Login OTP email", { email, err });
+      await snap.ref.update({
+        status: "FAILED",
+        errorMessage: String(err.message || "Failed to send OTP email").slice(0, 290),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+  }
+);
+

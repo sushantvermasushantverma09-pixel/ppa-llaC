@@ -63,6 +63,39 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidEmailOtpChallenge(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.deliveryMode in ['DIRECT_API', 'CLOUD_FUNCTION'] &&
+             data.status in ['PENDING', 'DISPATCHING', 'SENT', 'VERIFIED', 'FAILED', 'LOCKED'] &&
+             data.otpHash is string &&
+             (data.otpHash.size() == 0 || isValidPhoneHash(data.otpHash)) &&
+             data.otpSalt is string && data.otpSalt.size() <= 64 &&
+             data.attempts is int && data.attempts >= 0 && data.attempts <= 5 &&
+             data.maxAttempts is int && data.maxAttempts == 5 &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+             (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 300)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.themeMode in ['SYSTEM', 'DARK', 'LIGHT'] &&
+             data.aiNoiseCancellation is bool &&
+             data.autoGainControl is bool &&
+             data.opusCodecEnabled is bool &&
+             data.spatialAudio is bool &&
+             data.lowDataMode is bool &&
+             data.highVolumeRingtoneOverride is bool &&
+             data.vibrateOnIncoming is bool &&
+             data.settingsLocked is bool &&
+             (!('chatWallpaperUri' in data) || data.chatWallpaperUri == null || (data.chatWallpaperUri is string && data.chatWallpaperUri.size() <= 500)) &&
+             (!('chatMusicUri' in data) || data.chatMusicUri == null || (data.chatMusicUri is string && data.chatMusicUri.size() <= 500)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     function isValidDialCodeMapping(data, dialCode) {
       return data.ownerUid is string && data.ownerUid == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
@@ -190,6 +223,85 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'dialCode', 'speedDialSlot', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(contactId) && request.auth.uid == userId;
+      }
+
+      // 2b. Owner-scoped Email OTP challenges for Google Sign-In verification
+      match /otp_challenges/{challengeId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(challengeId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'email', 'deliveryMode', 'status',
+                           'otpHash', 'otpSalt', 'attempts', 'maxAttempts',
+                           'expiresAtMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'email', 'deliveryMode', 'status',
+                           'otpHash', 'otpSalt', 'attempts', 'maxAttempts',
+                           'expiresAtMillis', 'errorMessage', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().attempts == 0 &&
+                         incoming().status in ['PENDING', 'DISPATCHING'] &&
+                         isValidEmailOtpChallenge(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(challengeId) &&
+                         request.auth.uid == userId &&
+                         existing().status != 'VERIFIED' &&
+                         existing().status != 'LOCKED' &&
+                         incoming().userId == existing().userId &&
+                         incoming().email == existing().email &&
+                         incoming().deliveryMode == existing().deliveryMode &&
+                         incoming().otpHash == existing().otpHash &&
+                         incoming().otpSalt == existing().otpSalt &&
+                         incoming().maxAttempts == existing().maxAttempts &&
+                         incoming().expiresAtMillis == existing().expiresAtMillis &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidEmailOtpChallenge(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempts', 'errorMessage', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(challengeId) && request.auth.uid == userId;
+      }
+
+      // 2c. Owner-scoped persistent account settings (/users/{userId}/settings/preferences)
+      match /settings/{settingId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(settingId) &&
+                         settingId == 'preferences' &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'themeMode', 'aiNoiseCancellation', 'autoGainControl',
+                           'opusCodecEnabled', 'spatialAudio', 'lowDataMode',
+                           'highVolumeRingtoneOverride', 'vibrateOnIncoming', 'settingsLocked',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'themeMode', 'aiNoiseCancellation', 'autoGainControl',
+                           'opusCodecEnabled', 'spatialAudio', 'lowDataMode',
+                           'highVolumeRingtoneOverride', 'vibrateOnIncoming', 'settingsLocked',
+                           'chatWallpaperUri', 'chatMusicUri', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUserSettings(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(settingId) &&
+                         settingId == 'preferences' &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidUserSettings(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'themeMode', 'aiNoiseCancellation', 'autoGainControl',
+                           'opusCodecEnabled', 'spatialAudio', 'lowDataMode',
+                           'highVolumeRingtoneOverride', 'vibrateOnIncoming', 'settingsLocked',
+                           'chatWallpaperUri', 'chatMusicUri', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(settingId) && request.auth.uid == userId;
       }
     }
 

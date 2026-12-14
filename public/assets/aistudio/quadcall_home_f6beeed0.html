@@ -1,0 +1,442 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QuadCall — Chats</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#39BDF8',
+        'on-primary': '#07131A',
+        'primary-container': '#0369A1',
+        'on-primary-container': '#FFFFFF',
+        'primary-50': '#38BDF8',
+        'secondary': '#AEB6C5',
+        'on-secondary': '#101114',
+        'secondary-container': '#2A2E38',
+        'on-secondary-container': '#F4F6FA',
+        'secondary-70': '#94A3B8',
+        'tertiary': '#7DD3FC',
+        'on-tertiary': '#082F49',
+        'tertiary-container': '#242833',
+        'on-tertiary-container': '#AEB6C5',
+        'tertiary-50': '#64748B',
+        'success': '#22C55E',
+        'error': '#FCA5A5',
+        'on-error': '#450A0A',
+        'error-container': '#DC2626',
+        'on-error-container': '#FFFFFF',
+        'background': '#101114',
+        'on-background': '#F4F6FA',
+        'surface': '#101114',
+        'surface-dim': '#101114',
+        'surface-bright': '#343946',
+        'surface-container-lowest': '#0B0C0F',
+        'surface-container-low': '#181A20',
+        'surface-container': '#20232B',
+        'surface-container-high': '#2A2E38',
+        'surface-container-highest': '#343946',
+        'on-surface': '#F4F6FA',
+        'surface-variant': '#2E333F',
+        'on-surface-variant': '#AEB6C5',
+        'outline': '#6B7280',
+        'outline-variant': '#2E333F',
+        'inverse-surface': '#F4F6FA',
+        'inverse-on-surface': '#181A20',
+        'inverse-primary': '#0284C7',
+        'shadow': '#000000',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        '2xl': '28px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Wix Madefor Display"', 'sans-serif'],
+        'body': ['"Ubuntu"', 'sans-serif'],
+        'label': ['"Ubuntu"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-lg': ['34px', { lineHeight: '40px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg-mobile': ['26px', { lineHeight: '32px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['15px', { lineHeight: '20px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '300ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&amp;family=Ubuntu:wght@400;500;700&amp;family=Wix+Madefor+Display:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .glass-wave-top {
+      background: radial-gradient(ellipse at 85% 5%, rgba(174, 182, 197, 0.10) 0%, rgba(32, 35, 43, 0.25) 45%, transparent 72%);
+    }
+    .glass-wave-bottom {
+      background: radial-gradient(ellipse at 75% 85%, rgba(57, 189, 248, 0.06) 0%, rgba(32, 35, 43, 0.28) 45%, transparent 75%);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary/25 selection:text-on-surface">
+  <div class="relative min-h-[884px] w-full max-w-md mx-auto bg-surface overflow-x-hidden flex flex-col pb-24" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <!-- Subtle Charcoal Glass Waves -->
+    <div aria-hidden="true" class="pointer-events-none fixed inset-0 max-w-md mx-auto glass-wave-top"></div>
+    <div aria-hidden="true" class="pointer-events-none fixed inset-0 max-w-md mx-auto glass-wave-bottom"></div>
+
+    <!-- Top App Header -->
+    <header class="relative z-10 px-gutter-md pt-gutter-md pb-gutter-sm flex items-center justify-between gap-gutter-sm">
+      <div class="flex items-center gap-gutter-sm">
+        <button id="menu-open-btn" type="button" aria-label="Open navigation menu" class="w-10 h-10 rounded-full flex items-center justify-center text-on-surface hover:bg-surface-container-high transition-colors duration-state-change">
+          <span class="material-symbols-outlined">menu</span>
+        </button>
+        <div class="flex flex-col">
+          <div class="flex items-center gap-gutter-xs">
+            <span data-design-text-token="headline-lg-mobile" class="font-headline text-headline-lg-mobile tracking-tight text-on-surface">
+              Quad<span class="text-on-surface-variant font-medium">Call</span>
+            </span>
+          </div>
+          <div class="flex items-center gap-gutter-xs">
+            <span class="material-symbols-outlined text-on-surface-variant text-label-sm" aria-hidden="true">lock</span>
+            <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant">End-to-end encrypted calls &amp; chats</span>
+          </div>
+        </div>
+      </div>
+
+      <a href="../quadcall-profile/QuadCallProfile.html" aria-label="Open user profile" class="relative w-11 h-11 rounded-full bg-surface-container/90 border border-outline-variant flex items-center justify-center text-on-surface hover:border-primary/60 transition-colors duration-state-change shrink-0">
+        <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">R</span>
+        <span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-success border-2 border-surface" aria-label="Online"></span>
+      </a>
+    </header>
+
+    <!-- Main Content -->
+    <main class="relative z-10 px-gutter-md flex flex-col gap-gutter-md">
+      <!-- Search Contacts or Chats Bar -->
+      <div class="relative flex items-center">
+        <span class="material-symbols-outlined absolute left-4 text-on-surface-variant pointer-events-none" aria-hidden="true">search</span>
+        <input id="chat-search-input" type="search" placeholder="Search contacts or chats..." aria-label="Search contacts or chats" class="w-full rounded-full bg-surface-container/80 backdrop-blur-xl border border-outline-variant pl-11 pr-11 py-3 text-body-md text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-1 focus:ring-primary/40 focus:outline-none transition-colors duration-state-change">
+        <button id="voice-search-btn" type="button" aria-label="Voice search" class="absolute right-3 w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors duration-state-change">
+          <span class="material-symbols-outlined" aria-hidden="true">mic</span>
+        </button>
+      </div>
+
+      <!-- Quick Actions Grid -->
+      <section aria-label="Quick actions" class="grid grid-cols-4 gap-gutter-sm">
+        <a href="../quadcall-voice-call/QuadCallVoiceCall.html" class="rounded-xl bg-surface-container/80 backdrop-blur-xl border border-outline-variant p-gutter-sm py-3 flex flex-col items-center justify-center gap-gutter-xs hover:bg-surface-container-high transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-on-surface" aria-hidden="true">call</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface text-center">New Call</span>
+        </a>
+        <a href="../quadcall-contacts/QuadCallContacts.html?mode=group" class="rounded-xl bg-surface-container/80 backdrop-blur-xl border border-outline-variant p-gutter-sm py-3 flex flex-col items-center justify-center gap-gutter-xs hover:bg-surface-container-high transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-on-surface" aria-hidden="true">group</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface text-center">New Group</span>
+        </a>
+        <a href="../quadcall-contacts/QuadCallContacts.html#invite" class="rounded-xl bg-surface-container/80 backdrop-blur-xl border border-outline-variant p-gutter-sm py-3 flex flex-col items-center justify-center gap-gutter-xs hover:bg-surface-container-high transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-on-surface" aria-hidden="true">person_add</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface text-center">Invite</span>
+        </a>
+        <a href="../quadcall-privacy/QuadCallPrivacy.html" class="rounded-xl bg-surface-container/80 backdrop-blur-xl border border-outline-variant p-gutter-sm py-3 flex flex-col items-center justify-center gap-gutter-xs hover:bg-surface-container-high transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-on-surface" aria-hidden="true">shield_lock</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface text-center">Privacy</span>
+        </a>
+      </section>
+
+      <!-- My Status Card -->
+      <section aria-label="Status updates">
+        <button id="my-status-btn" type="button" class="w-full rounded-xl bg-surface-container/80 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change text-left">
+          <div class="flex items-center gap-gutter-md">
+            <div class="w-12 h-12 rounded-full border-2 border-primary/80 bg-surface-container-high flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-on-surface" aria-hidden="true">add</span>
+            </div>
+            <div class="flex flex-col">
+              <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">My Status</span>
+              <span id="status-subtitle" data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Add a status update</span>
+            </div>
+          </div>
+          <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">chevron_right</span>
+        </button>
+      </section>
+
+      <!-- Chats Section -->
+      <section aria-label="Chats list" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between px-gutter-xs">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">chat_bubble</span>
+            <h2 data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">Chats</h2>
+          </div>
+          <button id="filter-unread-btn" type="button" aria-label="Filter chats" class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors duration-state-change">
+            <span class="material-symbols-outlined" aria-hidden="true">sort</span>
+          </button>
+        </div>
+
+        <div id="chats-list" class="flex flex-col gap-gutter-sm">
+          <!-- Chat Row 1 -->
+          <a href="../quadcall-chat/QuadCallChat.html?contact=Rounak" data-chat-name="rounak" data-chat-preview="hello bro!" class="chat-row rounded-xl bg-surface-container/75 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md min-w-0">
+              <div class="relative shrink-0">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrAEOBrWvRz6843Srl5ifnCd8w1tJSOrfRybbvQABUu2-AS_wtKfZjtZbzH-6V52e5Q_QvEmjWnYyt_tf4Hbg9pjXuEYCTRCW8xsVV_DnnQwYpk4q4pYTRc50_1lYRwpMQYOz5E3SE3lI1G-BEZV_YbukavlKSUV9Th3WExqAf_SUzWzffrzZVzrD0xr_pqD55hc_Pkcm9_s-v3yDXzjH0WxkxH2Pwp0viY1xyZBcAgPpDyfc2aLB4I" alt="Rounak" class="w-12 h-12 rounded-full object-cover border border-outline-variant">
+                <span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-success border-2 border-surface"></span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <div class="flex items-center gap-gutter-xs">
+                  <span data-design-text-token="label-lg" class="font-body text-label-lg text-on-surface truncate">Rounak</span>
+                  <span class="material-symbols-outlined text-primary text-body-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-label="Verified">verified</span>
+                </div>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant truncate">Hello Bro! Are we on for the call?</span>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-gutter-xs shrink-0">
+              <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant tabular-nums">10:24 PM</span>
+              <span class="material-symbols-outlined text-primary text-body-md" aria-label="Read">done_all</span>
+            </div>
+          </a>
+
+          <!-- Chat Row 2 -->
+          <a href="../quadcall-chat/QuadCallChat.html?contact=Susant%20Bhai" data-chat-name="susant bhai" data-chat-preview="ok bhai" class="chat-row rounded-xl bg-surface-container/75 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md min-w-0">
+              <div class="relative shrink-0">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrAfaI7RdnF9n23khpP49d4XxBOV7519ewv9UM5aYH7HjGqBTqQjdNTaATbPNiF5TM_NjYFVBp7-TAfADSo0k2_KWIbiKid2XfWWcz_haT4SmQCfrVAUrOoIRPY6e1xLNDTIWDioqH4drjOIoillfCxW8kf9LjX2E9GtlybLyMl_wMYonJmh9QCJr-6nAaULM3S2fesrkNELrMjfU2l5gnIk6Az52dligDq_5yT8CjydhEL-oyuPULgp" alt="Susant Bhai" class="w-12 h-12 rounded-full object-cover border border-outline-variant">
+                <span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-success border-2 border-surface"></span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <div class="flex items-center gap-gutter-xs">
+                  <span data-design-text-token="label-lg" class="font-body text-label-lg text-on-surface truncate">Susant Bhai</span>
+                  <span class="material-symbols-outlined text-primary text-body-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-label="Verified">verified</span>
+                </div>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant truncate">Ok bhai, sending the invite link now</span>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-gutter-xs shrink-0">
+              <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant tabular-nums">9:50 PM</span>
+              <span class="material-symbols-outlined text-primary text-body-md" aria-label="Read">done_all</span>
+            </div>
+          </a>
+
+          <!-- Chat Row 3 -->
+          <a href="../quadcall-chat/QuadCallChat.html?contact=Deepak%20Sharma" data-chat-name="deepak sharma" data-chat-preview="good night" class="chat-row rounded-xl bg-surface-container/75 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md min-w-0">
+              <div class="relative shrink-0">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrARlaFLO2cFnOFWYF_VcKDdAbwiDNn22o76JYP7W_E7yQDYbDCJDz6iIvmaR34NIOoZvXJgLJXzJtHPemLebWbllBOeQT7nXpbF4XF8OkJhKAnLEwGcLxVtMRZlEw89VnjmxDMGDrtBrobA3WfllzKULw3672n_m3ZywraJ_VnBICa9ASmPTWJVn6lckF-yRci9RKIqffWWOuPbFiK4dtnCrhnZXuIn3vfPO4vFH4-Q55rL-JZvX_MI" alt="Deepak Sharma" class="w-12 h-12 rounded-full object-cover border border-outline-variant">
+              </div>
+              <div class="flex flex-col min-w-0">
+                <span data-design-text-token="label-lg" class="font-body text-label-lg text-on-surface truncate">Deepak Sharma</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant truncate">Good Night, talk tomorrow morning</span>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-gutter-xs shrink-0">
+              <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant tabular-nums">8:15 PM</span>
+              <span class="material-symbols-outlined text-primary text-body-md" aria-label="Read">done_all</span>
+            </div>
+          </a>
+
+          <!-- Chat Row 4 -->
+          <a href="../quadcall-chat/QuadCallChat.html?contact=Priya%20Singh" data-chat-name="priya singh" data-chat-preview="thank you" class="chat-row rounded-xl bg-surface-container/75 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md min-w-0">
+              <div class="relative shrink-0">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrANGuiG6DsWuVEZiW7AKcXQskI68_2jNvZ2txmZzmAS6UJYxb-1jdORk2ZsaH6LrDZ-XGMoW_y7_C9x9BJo6e8cFnenzcWXRpF6bHwHRY_mT2SdkThS0nT41gnE1c6lQMOPctcyd3sgnM9wLrBZd4vCJf34Qcp2iIbC2Z9yMCQGjg4xptWEJm9Z5hpRqvPvnArSGJASpveMnr51oxhxlx904RM2R-VUdwnIkeEGXWBY1JT_7v5l" alt="Priya Singh" class="w-12 h-12 rounded-full object-cover border border-outline-variant">
+                <span class="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-success border-2 border-surface"></span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <span data-design-text-token="label-lg" class="font-body text-label-lg text-on-surface truncate">Priya Singh</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant truncate">Thank you for the HD voice test!</span>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-gutter-xs shrink-0">
+              <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant tabular-nums">6:45 PM</span>
+              <span class="material-symbols-outlined text-primary text-body-md" aria-label="Read">done_all</span>
+            </div>
+          </a>
+
+          <!-- Chat Row 5 -->
+          <a href="../quadcall-chat/QuadCallChat.html?contact=Aadarsh%20JSN" data-chat-name="aadarsh jsn" data-chat-preview="kaha ho?" class="chat-row rounded-xl bg-surface-container/75 backdrop-blur-xl border border-outline-variant px-gutter-md py-3 flex items-center justify-between gap-gutter-md hover:bg-surface-container-high transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md min-w-0">
+              <div class="w-12 h-12 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center shrink-0">
+                <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">A</span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <span data-design-text-token="label-lg" class="font-body text-label-lg text-on-surface truncate">Aadarsh JSN</span>
+                <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant truncate">Kaha ho? Join the group room</span>
+              </div>
+            </div>
+            <div class="flex flex-col items-end gap-gutter-xs shrink-0">
+              <span data-design-text-token="label-sm" class="font-body text-label-sm text-on-surface-variant tabular-nums">5:20 PM</span>
+              <span class="material-symbols-outlined text-on-surface-variant text-body-md" aria-label="Delivered">done_all</span>
+            </div>
+          </a>
+        </div>
+
+        <!-- Empty Search State -->
+        <div id="empty-search-state" hidden class="rounded-xl bg-surface-container/70 border border-outline-variant p-gutter-lg text-center flex flex-col items-center gap-gutter-sm">
+          <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">search_off</span>
+          <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">No matching chats or contacts found.</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating New Chat Button -->
+    <a href="../quadcall-contacts/QuadCallContacts.html" aria-label="Start new chat" class="fixed bottom-24 right-5 z-20 w-14 h-14 rounded-full bg-primary text-on-primary shadow-lg flex items-center justify-center hover:bg-tertiary active:scale-95 transition-transform duration-state-change">
+      <span class="material-symbols-outlined" aria-hidden="true">edit_square</span>
+    </a>
+
+    <!-- Bottom Navigation Bar -->
+    <nav aria-label="Primary navigation" class="fixed bottom-0 inset-x-0 z-20 max-w-md mx-auto px-gutter-md pb-3 pt-2 bg-gradient-to-t from-surface via-surface/95 to-transparent">
+      <div class="rounded-full bg-surface-container/90 backdrop-blur-xl border border-outline-variant p-1.5 grid grid-cols-3 gap-1">
+        <a href="../quadcall-home/QuadCallHome.html" aria-current="page" class="rounded-full bg-surface-container-high py-2 px-3 flex flex-col items-center justify-center gap-0.5 text-primary">
+          <span class="material-symbols-outlined" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">chat_bubble</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm">Chats</span>
+        </a>
+        <a href="../quadcall-settings/QuadCallSettings.html" class="rounded-full py-2 px-3 flex flex-col items-center justify-center gap-0.5 text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined" aria-hidden="true">settings</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm">Settings</span>
+        </a>
+        <a href="../quadcall-call-history/QuadCallCallHistory.html" class="rounded-full py-2 px-3 flex flex-col items-center justify-center gap-0.5 text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined" aria-hidden="true">history</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm">Call History</span>
+        </a>
+      </div>
+    </nav>
+
+    <!-- Slide-Over Navigation Drawer -->
+    <div id="nav-drawer-backdrop" hidden class="fixed inset-0 z-30 bg-scrim/70 backdrop-blur-sm max-w-md mx-auto">
+      <aside aria-label="App menu" class="w-72 min-h-[884px] bg-surface-container-low border-r border-outline-variant p-gutter-lg flex flex-col justify-between" data-stitch-vh="min-h-[884px]===min-h-screen">
+        <div class="flex flex-col gap-gutter-lg">
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface">Quad<span class="text-on-surface-variant">Call</span></span>
+            <button id="menu-close-btn" type="button" aria-label="Close menu" class="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface">
+              <span class="material-symbols-outlined">close</span>
+            </button>
+          </div>
+          <nav class="flex flex-col gap-gutter-xs">
+            <a href="../quadcall-profile/QuadCallProfile.html" class="rounded-md px-gutter-md py-3 flex items-center gap-gutter-md text-on-surface hover:bg-surface-container-high">
+              <span class="material-symbols-outlined text-primary">account_circle</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md">My Profile</span>
+            </a>
+            <a href="../quadcall-contacts/QuadCallContacts.html" class="rounded-md px-gutter-md py-3 flex items-center gap-gutter-md text-on-surface hover:bg-surface-container-high">
+              <span class="material-symbols-outlined text-on-surface-variant">contacts</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md">Contacts &amp; Invite</span>
+            </a>
+            <a href="../quadcall-privacy/QuadCallPrivacy.html" class="rounded-md px-gutter-md py-3 flex items-center gap-gutter-md text-on-surface hover:bg-surface-container-high">
+              <span class="material-symbols-outlined text-on-surface-variant">shield_lock</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md">Privacy &amp; Security</span>
+            </a>
+            <a href="../quadcall-settings/QuadCallSettings.html" class="rounded-md px-gutter-md py-3 flex items-center gap-gutter-md text-on-surface hover:bg-surface-container-high">
+              <span class="material-symbols-outlined text-on-surface-variant">settings</span>
+              <span data-design-text-token="body-md" class="font-body text-body-md">Settings</span>
+            </a>
+          </nav>
+        </div>
+        <a href="../quadcall-login/QuadCallLogin.html" class="rounded-md px-gutter-md py-3 flex items-center gap-gutter-md text-error hover:bg-surface-container-high">
+          <span class="material-symbols-outlined">logout</span>
+          <span data-design-text-token="body-md" class="font-body text-body-md">Sign Out</span>
+        </a>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const searchInput = document.getElementById('chat-search-input');
+      const chatRows = document.querySelectorAll('.chat-row');
+      const emptyState = document.getElementById('empty-search-state');
+      const statusBtn = document.getElementById('my-status-btn');
+      const statusSubtitle = document.getElementById('status-subtitle');
+      const menuOpenBtn = document.getElementById('menu-open-btn');
+      const menuCloseBtn = document.getElementById('menu-close-btn');
+      const drawerBackdrop = document.getElementById('nav-drawer-backdrop');
+
+      if (searchInput) {
+        searchInput.addEventListener('input', function () {
+          const query = searchInput.value.trim().toLowerCase();
+          let visibleCount = 0;
+          chatRows.forEach(function (row) {
+            const name = row.getAttribute('data-chat-name') || '';
+            const preview = row.getAttribute('data-chat-preview') || '';
+            const match = !query || name.includes(query) || preview.includes(query);
+            row.hidden = !match;
+            if (match) visibleCount += 1;
+          });
+          if (emptyState) emptyState.hidden = visibleCount > 0;
+        });
+      }
+
+      if (statusBtn && statusSubtitle) {
+        statusBtn.addEventListener('click', function () {
+          statusSubtitle.textContent = 'Available for encrypted HD calls • Just now';
+        });
+      }
+
+      if (menuOpenBtn && drawerBackdrop) {
+        menuOpenBtn.addEventListener('click', function () {
+          drawerBackdrop.hidden = false;
+        });
+      }
+      if (menuCloseBtn && drawerBackdrop) {
+        menuCloseBtn.addEventListener('click', function () {
+          drawerBackdrop.hidden = true;
+        });
+      }
+      if (drawerBackdrop) {
+        drawerBackdrop.addEventListener('click', function (e) {
+          if (e.target === drawerBackdrop) drawerBackdrop.hidden = true;
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

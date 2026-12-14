@@ -2,6 +2,7 @@ package com.example.data.firestore
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AppPreferences
 import com.example.data.model.CallInvite
 import com.example.data.model.CallMode
 import com.example.data.model.CallRoom
@@ -15,6 +16,7 @@ import com.example.data.model.RoomParticipant
 import com.example.data.model.RoomStatus
 import com.example.data.model.SignalType
 import com.example.data.model.UserProfile
+import com.example.data.model.UserSettings
 import com.example.data.model.WebRtcSignal
 import com.example.util.PhoneNumberHelper
 import com.google.firebase.auth.FirebaseAuth
@@ -226,6 +228,83 @@ class QuadCallRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, userPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- PER-ACCOUNT SETTINGS SYNC ---
+
+    fun observeUserSettings(userId: String): Flow<UserSettings?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val docRef = db.collection("users").document(uid)
+            .collection("settings").document("preferences")
+        emitAll(
+            docRef.snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(UserSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .guardFirestoreErrors(OperationType.GET, docRef.path, uid)
+        )
+    }
+
+    suspend fun saveUserSettings(prefs: AppPreferences): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val docRef = db.collection("users").document(uid)
+            .collection("settings").document("preferences")
+        val path = docRef.path
+        return try {
+            val snap = docRef.get().await()
+            val wallpaper = prefs.chatWallpaperUri?.trim()?.takeIf { it.isNotBlank() }?.take(500)
+            val music = prefs.chatMusicUri?.trim()?.takeIf { it.isNotBlank() }?.take(500)
+
+            if (!snap.exists()) {
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "themeMode" to prefs.themeMode.name,
+                    "aiNoiseCancellation" to prefs.aiNoiseCancellation,
+                    "autoGainControl" to prefs.autoGainControl,
+                    "opusCodecEnabled" to prefs.opusCodecEnabled,
+                    "spatialAudio" to prefs.spatialAudio,
+                    "lowDataMode" to prefs.lowDataMode,
+                    "highVolumeRingtoneOverride" to prefs.highVolumeRingtoneOverride,
+                    "vibrateOnIncoming" to prefs.vibrateOnIncoming,
+                    "settingsLocked" to prefs.settingsLocked,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (wallpaper != null) payload["chatWallpaperUri"] = wallpaper
+                if (music != null) payload["chatMusicUri"] = music
+                docRef.set(payload).await()
+            } else {
+                val updates = mapOf<String, Any?>(
+                    "themeMode" to prefs.themeMode.name,
+                    "aiNoiseCancellation" to prefs.aiNoiseCancellation,
+                    "autoGainControl" to prefs.autoGainControl,
+                    "opusCodecEnabled" to prefs.opusCodecEnabled,
+                    "spatialAudio" to prefs.spatialAudio,
+                    "lowDataMode" to prefs.lowDataMode,
+                    "highVolumeRingtoneOverride" to prefs.highVolumeRingtoneOverride,
+                    "vibrateOnIncoming" to prefs.vibrateOnIncoming,
+                    "settingsLocked" to prefs.settingsLocked,
+                    "chatWallpaperUri" to (wallpaper ?: FieldValue.delete()),
+                    "chatMusicUri" to (music ?: FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updates).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val op = OperationType.WRITE
+            handleFirestoreError(e, op, path)
             Result.failure(e)
         }
     }

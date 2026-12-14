@@ -403,4 +403,120 @@ test("Chat messages isolate 1:1 conversations to participants and validate sende
   );
 });
 
+test("Email OTP challenges isolate verification state to owner and lock after VERIFIED", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const validHash = "a".repeat(64);
+  const challengeRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("otp_challenges")
+    .doc("otp_1");
 
+  await assertSucceeds(
+    challengeRef.set({
+      userId: ALICE_UID,
+      email: "alice@gmail.com",
+      deliveryMode: "DIRECT_API",
+      status: "DISPATCHING",
+      otpHash: validHash,
+      otpSalt: "1234567890abcdef",
+      attempts: 0,
+      maxAttempts: 5,
+      expiresAtMillis: Date.now() + 600000,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Cross-user read & write rejected
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("otp_challenges").doc("otp_1").get()
+  );
+
+  // Owner updates status to SENT and then VERIFIED
+  await assertSucceeds(
+    challengeRef.update({
+      status: "SENT",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertSucceeds(
+    challengeRef.update({
+      attempts: 1,
+      status: "VERIFIED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Terminal VERIFIED lock rejects further tampering
+  await assertFails(
+    challengeRef.update({
+      status: "SENT",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("User settings isolate preferences to owner, validate schema, and protect immutable fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const settingsRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("settings")
+    .doc("preferences");
+
+  await assertSucceeds(
+    settingsRef.set({
+      userId: ALICE_UID,
+      themeMode: "LIGHT",
+      aiNoiseCancellation: false,
+      autoGainControl: true,
+      opusCodecEnabled: true,
+      spatialAudio: false,
+      lowDataMode: true,
+      highVolumeRingtoneOverride: false,
+      vibrateOnIncoming: true,
+      settingsLocked: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Cross-user read & write rejected
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("preferences").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("preferences").update({
+      themeMode: "DARK",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner updates settings & enables lock
+  await assertSucceeds(
+    settingsRef.update({
+      settingsLocked: true,
+      lowDataMode: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid enum or immutable createdAt mutation
+  await assertFails(
+    settingsRef.update({
+      themeMode: "NEON",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    settingsRef.update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

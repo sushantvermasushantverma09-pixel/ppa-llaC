@@ -86,9 +86,11 @@ data class AppPreferences(
     val lowDataMode: Boolean = false,
     val highVolumeRingtoneOverride: Boolean = true,
     val vibrateOnIncoming: Boolean = true,
+    val settingsLocked: Boolean = false,
     val chatWallpaperUri: String? = null,
     val chatMusicUri: String? = null,
-    val backgroundSetupPromptShown: Boolean = false
+    val backgroundSetupPromptShown: Boolean = false,
+    val verifiedGoogleOtpSessionKey: String? = null
 )
 
 @Keep
@@ -276,4 +278,62 @@ data class CallHistoryItem(
     val roomId: String,
     val inviteStatus: InviteStatus
 )
+
+@Keep
+@IgnoreExtraProperties
+data class EmailOtpChallenge(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val email: String = "",
+    val deliveryMode: String = "CLOUD_FUNCTION",
+    val status: String = "PENDING",
+    val otpHash: String = "",
+    val otpSalt: String = "",
+    val attempts: Long = 0L,
+    val maxAttempts: Long = 5L,
+    val expiresAtMillis: Long = 0L,
+    val errorMessage: String? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserSettings(
+    val userId: String = "",
+    val themeMode: String = ThemeMode.DARK.name,
+    val aiNoiseCancellation: Boolean = true,
+    val autoGainControl: Boolean = true,
+    val opusCodecEnabled: Boolean = true,
+    val spatialAudio: Boolean = true,
+    val lowDataMode: Boolean = false,
+    val highVolumeRingtoneOverride: Boolean = true,
+    val vibrateOnIncoming: Boolean = true,
+    val settingsLocked: Boolean = false,
+    val chatWallpaperUri: String? = null,
+    val chatMusicUri: String? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    fun toAppPreferences(
+        backgroundSetupPromptShown: Boolean = false,
+        verifiedGoogleOtpSessionKey: String? = null
+    ): AppPreferences = AppPreferences(
+        themeMode = ThemeMode.fromString(themeMode),
+        aiNoiseCancellation = aiNoiseCancellation,
+        autoGainControl = autoGainControl,
+        opusCodecEnabled = opusCodecEnabled,
+        spatialAudio = spatialAudio,
+        lowDataMode = lowDataMode,
+        highVolumeRingtoneOverride = highVolumeRingtoneOverride,
+        vibrateOnIncoming = vibrateOnIncoming,
+        settingsLocked = settingsLocked,
+        chatWallpaperUri = chatWallpaperUri?.takeIf { it.isNotBlank() },
+        chatMusicUri = chatMusicUri?.takeIf { it.isNotBlank() },
+        backgroundSetupPromptShown = backgroundSetupPromptShown,
+        verifiedGoogleOtpSessionKey = verifiedGoogleOtpSessionKey
+    )
+}
+
+
 

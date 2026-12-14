@@ -14,50 +14,74 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Card
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -83,6 +107,7 @@ import com.example.data.model.UiState
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.service.CallNotificationService
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.EmailOtpVerificationScreen
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOut
 import com.example.ui.components.IncomingCallBanner
@@ -97,9 +122,11 @@ import com.example.util.QrCodeHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -153,15 +180,42 @@ class MainActivity : ComponentActivity() {
         val prefsRepo = UserPreferencesRepository(applicationContext)
 
         setContent {
-            val prefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(
-                initialValue = AppPreferences()
-            )
-            QuadCallTheme(themeMode = prefs.themeMode) {
-                QuadCallRoot(
-                    prefsRepo = prefsRepo,
-                    pendingCallIntent = pendingCallIntent,
-                    onConsumePendingRoom = { pendingCallIntent = null }
+            val isFirebaseReady = remember(applicationContext) {
+                FirebaseApp.getApps(applicationContext).isNotEmpty() ||
+                    runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
+            }
+            var activeUid by remember(isFirebaseReady) {
+                mutableStateOf(
+                    if (isFirebaseReady) Firebase.auth.currentUser?.uid else null
                 )
+            }
+            DisposableEffect(isFirebaseReady) {
+                if (!isFirebaseReady) return@DisposableEffect onDispose {}
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    activeUid = auth.currentUser?.uid
+                }
+                Firebase.auth.addAuthStateListener(listener)
+                onDispose { Firebase.auth.removeAuthStateListener(listener) }
+            }
+
+            val loadedPrefs by remember(prefsRepo, activeUid) {
+                prefsRepo.preferencesFlowForUser(activeUid).map<AppPreferences, AppPreferences?> { it }
+            }.collectAsStateWithLifecycle(initialValue = null)
+            val prefs = loadedPrefs ?: AppPreferences()
+            QuadCallTheme(themeMode = prefs.themeMode) {
+                if (loadedPrefs == null) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {}
+                } else {
+                    QuadCallRoot(
+                        prefsRepo = prefsRepo,
+                        verifiedGoogleOtpSessionKey = prefs.verifiedGoogleOtpSessionKey,
+                        pendingCallIntent = pendingCallIntent,
+                        onConsumePendingRoom = { pendingCallIntent = null }
+                    )
+                }
             }
         }
     }
@@ -213,6 +267,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun QuadCallRoot(
     prefsRepo: UserPreferencesRepository,
+    verifiedGoogleOtpSessionKey: String?,
     pendingCallIntent: PendingCallIntent?,
     onConsumePendingRoom: () -> Unit
 ) {
@@ -285,14 +340,43 @@ private fun QuadCallRoot(
             onAuthSuccess = { currentUser = Firebase.auth.currentUser }
         )
     } else {
-        key(user.uid) {
-            AuthenticatedQuadCallApp(
-                currentUserId = user.uid,
-                userEmail = user.email,
-                prefsRepo = prefsRepo,
-                pendingCallIntent = pendingCallIntent,
-                onConsumePendingRoom = onConsumePendingRoom
-            )
+        val isGoogleUser = user.providerData.any {
+            it.providerId == GoogleAuthProvider.PROVIDER_ID
+        }
+        val googleEmail = user.email?.trim().orEmpty()
+        val otpSessionKey = "${user.uid}:${user.metadata?.lastSignInTimestamp ?: 0L}"
+
+        if (isGoogleUser && googleEmail.isNotBlank() && verifiedGoogleOtpSessionKey != otpSessionKey) {
+            key(otpSessionKey) {
+                EmailOtpVerificationScreen(
+                    userEmail = googleEmail,
+                    sessionKey = otpSessionKey,
+                    onOtpVerified = {
+                        scope.launch {
+                            prefsRepo.setVerifiedGoogleOtpSessionKey(otpSessionKey)
+                        }
+                    },
+                    onSignOut = {
+                        signOut(
+                            credentialManager = CredentialManager.create(context),
+                            scope = scope,
+                            onBeforeSignOut = {
+                                prefsRepo.setVerifiedGoogleOtpSessionKey(null)
+                            }
+                        )
+                    }
+                )
+            }
+        } else {
+            key(user.uid) {
+                AuthenticatedQuadCallApp(
+                    currentUserId = user.uid,
+                    userEmail = user.email,
+                    prefsRepo = prefsRepo,
+                    pendingCallIntent = pendingCallIntent,
+                    onConsumePendingRoom = onConsumePendingRoom
+                )
+            }
         }
     }
 }
@@ -377,12 +461,15 @@ private fun AuthenticatedQuadCallApp(
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isInActiveCall = currentDestination?.hasRoute<ActiveCallRoute>() == true
     val isInChatThread = currentDestination?.hasRoute<ChatThreadRoute>() == true
     val showBottomBar = !isInActiveCall && !isInChatThread
 
+    var openProfileSignal by remember { mutableIntStateOf(0) }
+    var openPrivacySignal by remember { mutableIntStateOf(0) }
     var pendingWakeInvite by remember { mutableStateOf<CallInvite?>(null) }
 
     LaunchedEffect(Unit) {
@@ -468,57 +555,261 @@ private fun AuthenticatedQuadCallApp(
         )
     }
 
-    Scaffold(
-        contentWindowInsets = when {
-            isInActiveCall -> WindowInsets(0, 0, 0, 0)
-            isInChatThread -> WindowInsets.statusBars
-            else -> WindowInsets.safeDrawing
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            if (showBottomBar) {
-                NavigationBar {
-                    destinations.forEach { dest ->
-                        val selected = when (dest.route) {
-                            is ChatsRoute -> currentDestination?.hasRoute<ChatsRoute>() == true
-                            is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
-                            is CallHistoryRoute -> currentDestination?.hasRoute<CallHistoryRoute>() == true
-                            else -> false
-                        }
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(dest.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+    val currentProfile = (userProfileState as? UiState.Success)?.data
+    val drawerDisplayName = currentProfile?.displayName?.takeIf { it.isNotBlank() }
+        ?: userEmail?.substringBefore("@")?.takeIf { it.isNotBlank() }
+        ?: "QuadCall User"
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = showBottomBar && currentDestination?.hasRoute<ChatsRoute>() == true,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.width(300.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)) {
+                                        append("Quad")
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)) {
+                                        append("Call")
+                                    }
+                                },
+                                style = MaterialTheme.typography.headlineSmall
+                            )
+                            IconButton(
+                                onClick = { scope.launch { drawerState.close() } },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
                                 Icon(
-                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                    contentDescription = stringResource(dest.labelRes)
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.chats_close_menu)
                                 )
-                            },
-                            label = {
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
-                                    text = stringResource(dest.labelRes),
-                                    fontSize = 11.sp,
+                                    text = drawerDisplayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            },
-                            alwaysShowLabel = true,
-                            modifier = Modifier.testTag(dest.testTag)
-                        )
+                                if (!userEmail.isNullOrBlank()) {
+                                    Text(
+                                        text = userEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val code = currentProfile?.dialCode.orEmpty()
+                                if (code.isNotBlank()) {
+                                    Text(
+                                        text = "Dial Code: $code",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            NavigationDrawerItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.drawer_my_profile)) },
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    openProfileSignal += 1
+                                },
+                                colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                            )
+                            NavigationDrawerItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.drawer_privacy_security)) },
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    openPrivacySignal += 1
+                                },
+                                colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                            )
+                            NavigationDrawerItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.drawer_settings)) },
+                                selected = currentDestination?.hasRoute<SettingsRoute>() == true,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    navController.navigate(SettingsRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                            )
+                            NavigationDrawerItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.drawer_call_history)) },
+                                selected = currentDestination?.hasRoute<CallHistoryRoute>() == true,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    navController.navigate(CallHistoryRoute) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                            )
+                        }
                     }
+
+                    NavigationDrawerItem(
+                        icon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.drawer_sign_out),
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            signOut(
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                onBeforeSignOut = {
+                                    viewModel.leaveActiveCall()
+                                    prefsRepo.setVerifiedGoogleOtpSessionKey(null)
+                                }
+                            )
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                    )
                 }
             }
         }
-    ) { innerPadding ->
+    ) {
+        Scaffold(
+            contentWindowInsets = when {
+                isInActiveCall -> WindowInsets(0, 0, 0, 0)
+                isInChatThread -> WindowInsets.statusBars
+                else -> WindowInsets.safeDrawing
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (showBottomBar) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp
+                    ) {
+                        destinations.forEach { dest ->
+                            val selected = when (dest.route) {
+                                is ChatsRoute -> currentDestination?.hasRoute<ChatsRoute>() == true
+                                is SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
+                                is CallHistoryRoute -> currentDestination?.hasRoute<CallHistoryRoute>() == true
+                                else -> false
+                            }
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(dest.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.secondary,
+                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
+                                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                alwaysShowLabel = true,
+                                modifier = Modifier.testTag(dest.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -607,6 +898,9 @@ private fun AuthenticatedQuadCallApp(
                     composable<ChatsRoute> {
                         ChatsScreen(
                             userProfileState = userProfileState,
+                            userEmail = userEmail,
+                            openProfileSignal = openProfileSignal,
+                            openPrivacySignal = openPrivacySignal,
                             savedContactsState = contactsState,
                             hasContactsPermission = hasContactsPermission,
                             syncedContactsState = syncedContactsState,
@@ -624,6 +918,9 @@ private fun AuthenticatedQuadCallApp(
                             onLinkPhoneNumber = { raw ->
                                 viewModel.linkMyPhoneNumber(raw)
                             },
+                            onAddContactByDialCode = { code ->
+                                viewModel.addContactByDialCode(code)
+                            },
                             onOpenChat = { peerUid, peerName, peerDialCode, peerPhone ->
                                 navController.navigate(
                                     ChatThreadRoute(
@@ -634,8 +931,51 @@ private fun AuthenticatedQuadCallApp(
                                     )
                                 )
                             },
+                            onStartDirectCall = { calleeUid, calleeName, callMode ->
+                                viewModel.startDirectCall(
+                                    calleeUid = calleeUid,
+                                    calleeName = calleeName,
+                                    callMode = callMode
+                                ) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onCreateGroupRoom = { roomName, callMode ->
+                                viewModel.createAndEnterRoom(
+                                    roomName = roomName,
+                                    callMode = callMode
+                                ) { roomCode ->
+                                    navController.navigate(ActiveCallRoute(roomCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onJoinRoomCode = { roomCode ->
+                                viewModel.joinRoomByCode(roomCode) { joinedCode ->
+                                    navController.navigate(ActiveCallRoute(joinedCode)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
                             onInviteOnWhatsApp = { contact ->
                                 viewModel.inviteContactOnWhatsApp(context, contact)
+                            },
+                            onOpenMenu = {
+                                scope.launch { drawerState.open() }
+                            },
+                            onNavigateToSettings = {
+                                navController.navigate(SettingsRoute) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
                     }
@@ -706,6 +1046,7 @@ private fun AuthenticatedQuadCallApp(
                             onSetLowDataMode = { viewModel.setLowDataMode(it) },
                             onSetHighVolumeRingtone = { viewModel.setHighVolumeRingtoneOverride(it) },
                             onSetVibrate = { viewModel.setVibrateOnIncoming(it) },
+                            onSetSettingsLocked = { viewModel.setSettingsLocked(it) },
                             onTestIncomingAlert = { viewModel.triggerTestIncomingAlert() },
                             onLinkPhoneNumber = { raw -> viewModel.linkMyPhoneNumber(raw) },
                             onSignOut = {
@@ -714,6 +1055,7 @@ private fun AuthenticatedQuadCallApp(
                                     scope = scope,
                                     onBeforeSignOut = {
                                         viewModel.leaveActiveCall()
+                                        prefsRepo.setVerifiedGoogleOtpSessionKey(null)
                                     }
                                 )
                             },
@@ -783,5 +1125,6 @@ private fun AuthenticatedQuadCallApp(
                 }
             }
         }
+    }
     }
 }

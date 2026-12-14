@@ -168,6 +168,61 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" }
       },
       "required": ["chatId", "senderUid", "recipientUid", "participantUids", "text", "createdAt"]
+    },
+    "EmailOtpChallenge": {
+      "title": "EmailOtpChallenge",
+      "description": "One-time email verification challenge triggered after Google Sign-In",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "email": { "type": "string", "description": "Target Google account email address" },
+        "deliveryMode": { "type": "string", "enum": ["DIRECT_API", "CLOUD_FUNCTION"], "description": "Email delivery channel" },
+        "status": { "type": "string", "enum": ["PENDING", "DISPATCHING", "SENT", "VERIFIED", "FAILED", "LOCKED"], "description": "Challenge lifecycle state" },
+        "otpHash": { "type": "string", "description": "SHA-256 hex digest of salted 6-digit OTP" },
+        "otpSalt": { "type": "string", "description": "Random per-challenge salt" },
+        "attempts": { "type": "integer", "description": "Verification attempts made" },
+        "maxAttempts": { "type": "integer", "description": "Maximum allowed attempts" },
+        "expiresAtMillis": { "type": "integer", "description": "Challenge expiration epoch millis" },
+        "errorMessage": { "type": "string", "description": "Optional email delivery error message" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "email", "deliveryMode", "status", "otpHash", "otpSalt", "attempts", "maxAttempts", "expiresAtMillis", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-account persisted QuadCall theme, audio, ringtone, and lock preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "DARK", "LIGHT"], "description": "App theme preference" },
+        "aiNoiseCancellation": { "type": "boolean", "description": "RNNoise AI noise cancellation toggle" },
+        "autoGainControl": { "type": "boolean", "description": "Automatic gain control toggle" },
+        "opusCodecEnabled": { "type": "boolean", "description": "Opus codec optimization toggle" },
+        "spatialAudio": { "type": "boolean", "description": "3D spatial audio soundstage toggle" },
+        "lowDataMode": { "type": "boolean", "description": "240p low-data bandwidth mode toggle" },
+        "highVolumeRingtoneOverride": { "type": "boolean", "description": "Full-volume incoming call chime override" },
+        "vibrateOnIncoming": { "type": "boolean", "description": "Haptic incoming ring vibration toggle" },
+        "settingsLocked": { "type": "boolean", "description": "Prevents accidental edits to saved settings when true" },
+        "chatWallpaperUri": { "type": "string", "description": "Optional chat background wallpaper URI" },
+        "chatMusicUri": { "type": "string", "description": "Optional chat background audio URI" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on create" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "userId",
+        "themeMode",
+        "aiNoiseCancellation",
+        "autoGainControl",
+        "opusCodecEnabled",
+        "spatialAudio",
+        "lowDataMode",
+        "highVolumeRingtoneOverride",
+        "vibrateOnIncoming",
+        "settingsLocked",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -178,6 +233,10 @@
     "/users/{userId}/contacts/{contactId}": {
       "schema": { "$ref": "#/entities/ContactEntry" },
       "description": "User saved contacts and speed-dial slots"
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-account persisted theme, audio, ringtone, and lock settings"
     },
     "/dial_codes/{dialCode}": {
       "schema": { "$ref": "#/entities/DialCodeMapping" },
@@ -206,6 +265,10 @@
     "/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "1:1 messages between two authenticated QuadCall users"
+    },
+    "/users/{userId}/otp_challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/EmailOtpChallenge" },
+      "description": "Email OTP verification challenges created on Google Sign-In"
     }
   }
 }

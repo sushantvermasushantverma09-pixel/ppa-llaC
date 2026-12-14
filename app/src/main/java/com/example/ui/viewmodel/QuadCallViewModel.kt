@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.firestore.QuadCallRepository
 import com.example.data.model.AppPreferences
 import com.example.data.model.CallHistoryDirection
@@ -57,10 +58,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class ActiveCallUiState(
     val room: CallRoom? = null,
@@ -79,7 +83,9 @@ class QuadCallViewModel(
     val currentUserId: String
 ) : ViewModel() {
 
-    val preferences: StateFlow<AppPreferences> = prefsRepository.preferencesFlow
+    private val settingsSyncMutex = Mutex()
+
+    val preferences: StateFlow<AppPreferences> = prefsRepository.preferencesFlowForUser(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
 
     val userProfile: StateFlow<UiState<UserProfile?>> = repository.observeUserProfile(currentUserId)
@@ -265,10 +271,31 @@ class QuadCallViewModel(
                 syncPhonebookContacts(granted = true)
             }
         }
+        observeAccountSettingsSync()
         observeIncomingAlertSideEffects()
         observeNotificationActionBus()
         observeRnnoiseTelemetry()
         observeAudioRouteNotifications()
+    }
+
+    private fun observeAccountSettingsSync() {
+        viewModelScope.launch {
+            var pushedInitialSnapshot = false
+            repository.observeUserSettings(currentUserId)
+                .catch { err ->
+                    Log.w(TAG, "Cloud settings listener skipped: ${err.localizedMessage}")
+                }
+                .collectLatest { remote ->
+                    if (remote != null) {
+                        pushedInitialSnapshot = true
+                        prefsRepository.applyCloudSettings(currentUserId, remote)
+                    } else if (!pushedInitialSnapshot) {
+                        pushedInitialSnapshot = true
+                        val localSnapshot = prefsRepository.preferencesFlowForUser(currentUserId).first()
+                        repository.saveUserSettings(localSnapshot)
+                    }
+                }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -391,18 +418,51 @@ class QuadCallViewModel(
         }
     }
 
+    private fun canModifySettings(): Boolean {
+        if (preferences.value.settingsLocked) {
+            _toastEvents.tryEmit(appContext.getString(R.string.settings_locked_toast))
+            return false
+        }
+        return true
+    }
+
+    private suspend fun persistUserSettingChange(updateLocal: suspend () -> Unit) {
+        settingsSyncMutex.withLock {
+            updateLocal()
+            val latest = prefsRepository.preferencesFlowForUser(currentUserId).first()
+            repository.saveUserSettings(latest)
+        }
+    }
+
+    fun setSettingsLocked(locked: Boolean) {
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setSettingsLocked(locked, currentUserId)
+            }
+        }
+    }
+
     fun setThemeMode(mode: ThemeMode) {
-        viewModelScope.launch { prefsRepository.setThemeMode(mode) }
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setThemeMode(mode, currentUserId)
+            }
+        }
     }
 
     fun toggleThemeLightDark() {
+        if (!canModifySettings()) return
         val next = if (preferences.value.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
         setThemeMode(next)
     }
 
     fun setAiNoiseCancellation(enabled: Boolean) {
+        if (!canModifySettings()) return
         viewModelScope.launch {
-            prefsRepository.setAiNoiseCancellation(enabled)
+            persistUserSettingChange {
+                prefsRepository.setAiNoiseCancellation(enabled, currentUserId)
+            }
             _activeCallState.update {
                 it.copy(
                     noiseSuppressionDb = if (enabled) {
@@ -437,8 +497,11 @@ class QuadCallViewModel(
     }
 
     fun setAutoGainControl(enabled: Boolean) {
+        if (!canModifySettings()) return
         viewModelScope.launch {
-            prefsRepository.setAutoGainControl(enabled)
+            persistUserSettingChange {
+                prefsRepository.setAutoGainControl(enabled, currentUserId)
+            }
             val hasMic = ContextCompat.checkSelfPermission(
                 appContext, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
@@ -456,24 +519,33 @@ class QuadCallViewModel(
     }
 
     fun setOpusCodecEnabled(enabled: Boolean) {
+        if (!canModifySettings()) return
         viewModelScope.launch {
-            prefsRepository.setOpusCodecEnabled(enabled)
+            persistUserSettingChange {
+                prefsRepository.setOpusCodecEnabled(enabled, currentUserId)
+            }
             liveKitCallingService.updateOpusCodec(enabled, preferences.value.lowDataMode)
             rtcEngine.updateOpusCodec(enabled)
         }
     }
 
     fun setSpatialAudio(enabled: Boolean) {
+        if (!canModifySettings()) return
         viewModelScope.launch {
-            prefsRepository.setSpatialAudio(enabled)
+            persistUserSettingChange {
+                prefsRepository.setSpatialAudio(enabled, currentUserId)
+            }
             val peers = _activeCallState.value.room?.participantUids?.filter { it != currentUserId }.orEmpty()
             rtcEngine.updateSpatialAudio(enabled, peers)
         }
     }
 
     fun setLowDataMode(enabled: Boolean) {
+        if (!canModifySettings()) return
         viewModelScope.launch {
-            prefsRepository.setLowDataMode(enabled)
+            persistUserSettingChange {
+                prefsRepository.setLowDataMode(enabled, currentUserId)
+            }
             rtcEngine.updateAdaptiveAndLowData(enabled)
             liveKitCallingService.updateLowData(enabled)
             liveKitCallingService.updateOpusCodec(preferences.value.opusCodecEnabled, enabled)
@@ -484,19 +556,39 @@ class QuadCallViewModel(
     }
 
     fun setHighVolumeRingtoneOverride(enabled: Boolean) {
-        viewModelScope.launch { prefsRepository.setHighVolumeRingtoneOverride(enabled) }
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setHighVolumeRingtoneOverride(enabled, currentUserId)
+            }
+        }
     }
 
     fun setVibrateOnIncoming(enabled: Boolean) {
-        viewModelScope.launch { prefsRepository.setVibrateOnIncoming(enabled) }
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setVibrateOnIncoming(enabled, currentUserId)
+            }
+        }
     }
 
     fun setChatWallpaperUri(uri: String?) {
-        viewModelScope.launch { prefsRepository.setChatWallpaperUri(uri) }
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setChatWallpaperUri(uri, currentUserId)
+            }
+        }
     }
 
     fun setChatMusicUri(uri: String?) {
-        viewModelScope.launch { prefsRepository.setChatMusicUri(uri) }
+        if (!canModifySettings()) return
+        viewModelScope.launch {
+            persistUserSettingChange {
+                prefsRepository.setChatMusicUri(uri, currentUserId)
+            }
+        }
     }
 
     fun setBackgroundSetupPromptShown(shown: Boolean) {

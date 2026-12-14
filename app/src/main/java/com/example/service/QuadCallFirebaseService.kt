@@ -118,8 +118,11 @@ class QuadCallFirebaseService : FirebaseMessagingService() {
 
                 try {
                     val prefs = runCatching {
+                        val activeUid = Firebase.auth.currentUser?.uid
                         runBlocking(Dispatchers.IO) {
-                            UserPreferencesRepository(applicationContext).preferencesFlow.firstOrNull()
+                            UserPreferencesRepository(applicationContext)
+                                .preferencesFlowForUser(activeUid)
+                                .firstOrNull()
                         }
                     }.getOrNull()
 

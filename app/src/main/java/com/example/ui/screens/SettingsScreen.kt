@@ -20,9 +20,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NoPhotography
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SpatialAudio
@@ -84,6 +86,7 @@ fun SettingsScreen(
     onSetLowDataMode: (Boolean) -> Unit,
     onSetHighVolumeRingtone: (Boolean) -> Unit,
     onSetVibrate: (Boolean) -> Unit,
+    onSetSettingsLocked: (Boolean) -> Unit = {},
     onTestIncomingAlert: () -> Unit,
     onLinkPhoneNumber: (String) -> Unit,
     onSignOut: () -> Unit,
@@ -121,6 +124,64 @@ fun SettingsScreen(
             fontWeight = FontWeight.Bold
         )
 
+        val controlsEnabled = !preferences.settingsLocked
+
+        // Account Settings Cloud Sync & Lock Protection
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDone,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (!userEmail.isNullOrBlank()) {
+                                "${stringResource(R.string.settings_sync_title)} • $userEmail"
+                            } else {
+                                stringResource(R.string.settings_sync_title)
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_sync_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                SettingToggleRow(
+                    icon = if (preferences.settingsLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    title = stringResource(R.string.settings_lock_title),
+                    subtitle = stringResource(R.string.settings_lock_subtitle),
+                    checked = preferences.settingsLocked,
+                    onCheckedChange = onSetSettingsLocked,
+                    testTag = "toggle_settings_locked"
+                )
+                if (preferences.settingsLocked) {
+                    Text(
+                        text = stringResource(R.string.settings_locked_banner),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.testTag("settings_locked_banner")
+                    )
+                }
+            }
+        }
+
         // Dark / Light Theme Toggle
         val isDarkActive = preferences.themeMode == ThemeMode.DARK
         Card(
@@ -154,6 +215,7 @@ fun SettingsScreen(
                     }
                     Switch(
                         checked = isDarkActive,
+                        enabled = controlsEnabled,
                         onCheckedChange = { dark ->
                             onSetThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
                         },
@@ -166,6 +228,7 @@ fun SettingsScreen(
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = preferences.themeMode == mode,
+                            enabled = controlsEnabled,
                             onClick = { onSetThemeMode(mode) },
                             label = {
                                 Text(mode.name.lowercase().replaceFirstChar { it.uppercase() })
@@ -195,6 +258,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_rnnoise_title),
                     subtitle = stringResource(R.string.settings_rnnoise_subtitle),
                     checked = preferences.aiNoiseCancellation,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetAiNoiseCancellation,
                     testTag = "toggle_ai_noise"
                 )
@@ -204,6 +268,7 @@ fun SettingsScreen(
                     title = "Automatic Gain Control (AGC)",
                     subtitle = "Automatically balances microphone volume to maintain a steady level",
                     checked = preferences.autoGainControl,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetAutoGainControl,
                     testTag = "toggle_auto_gain_control"
                 )
@@ -213,6 +278,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_opus_title),
                     subtitle = stringResource(R.string.settings_opus_subtitle),
                     checked = preferences.opusCodecEnabled,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetOpusCodecEnabled,
                     testTag = "toggle_opus_codec"
                 )
@@ -222,6 +288,7 @@ fun SettingsScreen(
                     title = "3D Spatial Audio Soundstage",
                     subtitle = "Places each of the 4 callers in a distinct directional position",
                     checked = preferences.spatialAudio,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetSpatialAudio,
                     testTag = "toggle_spatial_audio"
                 )
@@ -231,6 +298,7 @@ fun SettingsScreen(
                     title = "Low-Data Mode",
                     subtitle = "Scales video to 240p @ 180 kbps for limited mobile data plans",
                     checked = preferences.lowDataMode,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetLowDataMode,
                     testTag = "toggle_low_data"
                 )
@@ -261,6 +329,7 @@ fun SettingsScreen(
                     title = "Full-Volume Ringtone Override",
                     subtitle = "Plays QuadCall's custom chime at full volume even when phone is muted",
                     checked = preferences.highVolumeRingtoneOverride,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetHighVolumeRingtone,
                     testTag = "toggle_high_volume_ringtone"
                 )
@@ -270,6 +339,7 @@ fun SettingsScreen(
                     title = "Incoming Call Vibration",
                     subtitle = "Haptic ring pulse alongside the colorful Answer/Decline bar",
                     checked = preferences.vibrateOnIncoming,
+                    enabled = controlsEnabled,
                     onCheckedChange = onSetVibrate,
                     testTag = "toggle_vibration"
                 )
@@ -506,6 +576,7 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
     testTag: String
 ) {
@@ -533,6 +604,7 @@ private fun SettingToggleRow(
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             modifier = Modifier
                 .minimumInteractiveComponentSize()
