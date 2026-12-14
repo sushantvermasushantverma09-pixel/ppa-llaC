@@ -24,6 +24,9 @@ import com.example.rtc.resolveAutoCallAudioRoute
 import com.example.rtc.resolveOpusProfile
 import com.example.service.FcmCallEvent
 import com.example.service.FcmCallPayloadParser
+import com.example.ui.auth.EmailOtpConfig
+import com.example.ui.auth.OtpChallengeLogic
+import com.example.ui.auth.SendGridConfigStatus
 import com.example.util.PhoneNumberHelper
 import com.example.util.QrCodeHelper
 import com.example.util.WhatsAppInviteHelper
@@ -631,6 +634,77 @@ class QuadCallLogicTest {
             "Expected attenuated pre-gain voice in 2000..7000 range, was $peakAttenuated",
             peakAttenuated in 2000..7000
         )
+    }
+
+    @Test
+    fun `sendgrid config rejects placeholders and builds exact mail send payload without leaking key`() {
+        val placeholder = EmailOtpConfig.validate("MY_SENDGRID_API_KEY", "sushantquadcall@gmail.com")
+        assertTrue(placeholder is SendGridConfigStatus.MissingOrPlaceholder)
+
+        val invalidKey = EmailOtpConfig.validate("not-a-sendgrid-key", "sushantquadcall@gmail.com")
+        assertTrue(invalidKey is SendGridConfigStatus.MissingOrPlaceholder)
+
+        val sampleFakeKey = "SG." + "abcdefghijklmnop1234567890"
+        val ready = EmailOtpConfig.validate(sampleFakeKey, "sushantquadcall@gmail.com")
+        assertTrue(ready is SendGridConfigStatus.Ready)
+        val config = (ready as SendGridConfigStatus.Ready).config
+        assertEquals("sushantquadcall@gmail.com", config.fromEmail)
+        assertEquals("QuadCall", config.fromName)
+        assertFalse(config.toString().contains(sampleFakeKey))
+
+        val json = EmailOtpConfig.buildSendGridPayloadJson(
+            toEmail = "alice@example.com",
+            otpCode = "482910",
+            fromEmail = config.fromEmail,
+            fromName = config.fromName
+        )
+        assertTrue(json.contains("\"email\":\"alice@example.com\""))
+        assertTrue(json.contains("\"email\":\"sushantquadcall@gmail.com\""))
+        assertTrue(json.contains("\"name\":\"QuadCall\""))
+        assertTrue(json.contains("\"subject\":\"Your QuadCall Verification Code\""))
+        assertTrue(json.contains("Your QuadCall OTP is: 482910. Valid for 5 minutes."))
+    }
+
+    @Test
+    fun `otp challenge enforces 6-digit format, 5-minute expiry, 60s resend cooldown, and lockout`() {
+        val otp = OtpChallengeLogic.generateSixDigitOtp()
+        assertEquals(6, otp.length)
+        assertTrue(otp.all { it.isDigit() })
+
+        val startMillis = 1_700_000_000_000L
+        val record = OtpChallengeLogic.createChallenge(
+            email = "alice@example.com",
+            otpCode = "654321",
+            nowMillis = startMillis
+        )
+        assertEquals(startMillis + 5 * 60 * 1000L, record.expiresAtMillis)
+        assertEquals(startMillis + 60 * 1000L, record.resendAvailableAtMillis)
+
+        // Wrong attempt decrements remaining attempts
+        val (afterWrong, wrongOutcome) = OtpChallengeLogic.verifyChallenge(
+            record = record,
+            enteredCode = "111111",
+            nowMillis = startMillis + 10_000L
+        )
+        assertTrue(wrongOutcome is OtpChallengeLogic.VerifyResult.InvalidCode)
+        assertEquals(4, (wrongOutcome as OtpChallengeLogic.VerifyResult.InvalidCode).remainingAttempts)
+
+        // Expired after 5 minutes
+        val (_, expiredOutcome) = OtpChallengeLogic.verifyChallenge(
+            record = afterWrong,
+            enteredCode = "654321",
+            nowMillis = startMillis + (5 * 60 * 1000L) + 1L
+        )
+        assertTrue(expiredOutcome is OtpChallengeLogic.VerifyResult.ExpiredOrLocked)
+
+        // Valid within 5 minutes
+        val (verifiedRecord, okOutcome) = OtpChallengeLogic.verifyChallenge(
+            record = afterWrong,
+            enteredCode = "654321",
+            nowMillis = startMillis + 120_000L
+        )
+        assertEquals(OtpChallengeLogic.VerifyResult.Verified, okOutcome)
+        assertTrue(verifiedRecord.isVerified)
     }
 
     private fun base64UrlDecode(input: String): ByteArray {

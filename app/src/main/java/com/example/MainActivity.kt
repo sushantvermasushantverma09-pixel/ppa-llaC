@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -109,7 +110,9 @@ import com.example.service.ActiveChatTracker
 import com.example.service.CallNotificationService
 import com.example.service.ChatNotificationHelper
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.ConfirmPhoneNumberScreen
 import com.example.ui.auth.EmailOtpVerificationScreen
+import com.example.ui.auth.EmailOtpViewModel
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOut
 import com.example.ui.components.IncomingCallBanner
@@ -124,7 +127,6 @@ import com.example.util.QrCodeHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.collectLatest
@@ -219,7 +221,6 @@ class MainActivity : ComponentActivity() {
                 } else {
                     QuadCallRoot(
                         prefsRepo = prefsRepo,
-                        verifiedGoogleOtpSessionKey = prefs.verifiedGoogleOtpSessionKey,
                         pendingCallIntent = pendingCallIntent,
                         onConsumePendingRoom = { pendingCallIntent = null },
                         pendingChatIntent = pendingChatIntent,
@@ -302,7 +303,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun QuadCallRoot(
     prefsRepo: UserPreferencesRepository,
-    verifiedGoogleOtpSessionKey: String?,
     pendingCallIntent: PendingCallIntent?,
     onConsumePendingRoom: () -> Unit,
     pendingChatIntent: PendingChatIntent?,
@@ -349,6 +349,8 @@ private fun QuadCallRoot(
         return
     }
 
+    val emailOtpViewModel: EmailOtpViewModel = viewModel()
+    val otpUiState by emailOtpViewModel.uiState.collectAsStateWithLifecycle()
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -373,49 +375,42 @@ private fun QuadCallRoot(
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
-        )
-    } else {
-        val isGoogleUser = user.providerData.any {
-            it.providerId == GoogleAuthProvider.PROVIDER_ID
-        }
-        val googleEmail = user.email?.trim().orEmpty()
-        val otpSessionKey = "${user.uid}:${user.metadata?.lastSignInTimestamp ?: 0L}"
-
-        if (isGoogleUser && googleEmail.isNotBlank() && verifiedGoogleOtpSessionKey != otpSessionKey) {
-            key(otpSessionKey) {
-                EmailOtpVerificationScreen(
-                    userEmail = googleEmail,
-                    sessionKey = otpSessionKey,
-                    onOtpVerified = {
-                        scope.launch {
-                            prefsRepo.setVerifiedGoogleOtpSessionKey(otpSessionKey)
-                        }
-                    },
-                    onSignOut = {
-                        signOut(
-                            credentialManager = CredentialManager.create(context),
-                            scope = scope,
-                            onBeforeSignOut = {
-                                prefsRepo.setVerifiedGoogleOtpSessionKey(null)
-                            }
-                        )
+        if (otpUiState.activeEmail != null) {
+            EmailOtpVerificationScreen(
+                uiState = otpUiState,
+                onVerifyOtp = { code -> emailOtpViewModel.verifyCode(code) },
+                onResendOtp = {
+                    otpUiState.activeEmail?.let { target ->
+                        emailOtpViewModel.sendOtp(target)
                     }
-                )
-            }
+                },
+                onClearFeedback = { emailOtpViewModel.clearFeedback() },
+                onBackToLogin = { emailOtpViewModel.backToLogin() },
+                onAuthReady = { currentUser = Firebase.auth.currentUser }
+            )
         } else {
-            key(user.uid) {
-                AuthenticatedQuadCallApp(
-                    currentUserId = user.uid,
-                    userEmail = user.email,
-                    prefsRepo = prefsRepo,
-                    pendingCallIntent = pendingCallIntent,
-                    onConsumePendingRoom = onConsumePendingRoom,
-                    pendingChatIntent = pendingChatIntent,
-                    onConsumePendingChat = onConsumePendingChat
-                )
-            }
+            AuthScreen(
+                otpUiState = otpUiState,
+                onSendEmailOtp = { rawEmail -> emailOtpViewModel.sendOtp(rawEmail) },
+                onClearOtpFeedback = { emailOtpViewModel.clearFeedback() },
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+            )
+        }
+    } else {
+        key(user.uid) {
+            AuthenticatedQuadCallApp(
+                currentUserId = user.uid,
+                userDisplayName = user.displayName,
+                userEmail = otpUiState.verifiedEmail ?: user.email,
+                userPhotoUrl = user.photoUrl?.toString(),
+                verifiedOtpEmail = otpUiState.verifiedEmail,
+                onResetOtpSession = { emailOtpViewModel.resetAll() },
+                prefsRepo = prefsRepo,
+                pendingCallIntent = pendingCallIntent,
+                onConsumePendingRoom = onConsumePendingRoom,
+                pendingChatIntent = pendingChatIntent,
+                onConsumePendingChat = onConsumePendingChat
+            )
         }
     }
 }
@@ -423,7 +418,11 @@ private fun QuadCallRoot(
 @Composable
 private fun AuthenticatedQuadCallApp(
     currentUserId: String,
+    userDisplayName: String?,
     userEmail: String?,
+    userPhotoUrl: String?,
+    verifiedOtpEmail: String?,
+    onResetOtpSession: () -> Unit,
     prefsRepo: UserPreferencesRepository,
     pendingCallIntent: PendingCallIntent?,
     onConsumePendingRoom: () -> Unit,
@@ -447,11 +446,28 @@ private fun AuthenticatedQuadCallApp(
                     repository = QuadCallRepository(db),
                     prefsRepository = prefsRepo,
                     appContext = app.applicationContext,
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    preferredEmail = verifiedOtpEmail
                 )
             }
         }
     )
+
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
+    val isSavingPhone by viewModel.isSavingPhone.collectAsStateWithLifecycle()
+    val phoneConfirmError by viewModel.phoneConfirmError.collectAsStateWithLifecycle()
+    val contactsState by viewModel.contacts.collectAsStateWithLifecycle()
+    val hasContactsPermission by viewModel.hasContactsPermission.collectAsStateWithLifecycle()
+    val syncedContactsState by viewModel.syncedContacts.collectAsStateWithLifecycle()
+    val isSyncingPhonebook by viewModel.isSyncingPhonebook.collectAsStateWithLifecycle()
+    val contactsSearchQuery by viewModel.contactsSearchQuery.collectAsStateWithLifecycle()
+    val callHistoryState by viewModel.callHistory.collectAsStateWithLifecycle()
+    val incomingInvite by viewModel.incomingInvite.collectAsStateWithLifecycle()
+    val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
+    val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
+    val liveKitState by viewModel.liveKitState.collectAsStateWithLifecycle()
+    val audioDiagnostics by viewModel.audioDiagnostics.collectAsStateWithLifecycle()
 
     val startupPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -462,7 +478,10 @@ private fun AuthenticatedQuadCallApp(
         viewModel.syncPhonebookContacts(contactsGranted)
     }
 
-    LaunchedEffect(currentUserId) {
+    val hasSavedPhone = !(userProfileState as? UiState.Success)?.data?.phoneNumber.isNullOrBlank()
+
+    LaunchedEffect(currentUserId, hasSavedPhone) {
+        if (!hasSavedPhone) return@LaunchedEffect
         val hasContacts = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.READ_CONTACTS
@@ -486,19 +505,79 @@ private fun AuthenticatedQuadCallApp(
         }
     }
 
-    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-    val userProfileState by viewModel.userProfile.collectAsStateWithLifecycle()
-    val contactsState by viewModel.contacts.collectAsStateWithLifecycle()
-    val hasContactsPermission by viewModel.hasContactsPermission.collectAsStateWithLifecycle()
-    val syncedContactsState by viewModel.syncedContacts.collectAsStateWithLifecycle()
-    val isSyncingPhonebook by viewModel.isSyncingPhonebook.collectAsStateWithLifecycle()
-    val contactsSearchQuery by viewModel.contactsSearchQuery.collectAsStateWithLifecycle()
-    val callHistoryState by viewModel.callHistory.collectAsStateWithLifecycle()
-    val incomingInvite by viewModel.incomingInvite.collectAsStateWithLifecycle()
-    val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
-    val rtcState by viewModel.rtcState.collectAsStateWithLifecycle()
-    val liveKitState by viewModel.liveKitState.collectAsStateWithLifecycle()
-    val audioDiagnostics by viewModel.audioDiagnostics.collectAsStateWithLifecycle()
+    when (val profileState = userProfileState) {
+        UiState.Loading -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.secondary)
+                }
+            }
+            return
+        }
+        is UiState.Success -> {
+            val profile = profileState.data
+            if (profile == null || profile.phoneNumber.isNullOrBlank()) {
+                ConfirmPhoneNumberScreen(
+                    userName = profile?.name?.takeIf { it.isNotBlank() }
+                        ?: profile?.displayName?.takeIf { it.isNotBlank() }
+                        ?: userDisplayName
+                        ?: userEmail?.substringBefore("@")
+                        ?: "QuadCall User",
+                    userEmail = profile?.email ?: userEmail,
+                    userPhotoUrl = profile?.photoUrl ?: userPhotoUrl,
+                    isSaving = isSavingPhone,
+                    errorMessage = phoneConfirmError,
+                    onClearError = { viewModel.clearPhoneConfirmError() },
+                    onConfirmPhone = { normalizedPhone ->
+                        viewModel.confirmAndSavePhoneNumber(normalizedPhone)
+                    },
+                    onSwitchAccount = {
+                        signOut(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onBeforeSignOut = {
+                                viewModel.leaveActiveCall()
+                                onResetOtpSession()
+                            }
+                        )
+                    }
+                )
+                return
+            }
+        }
+        is UiState.Error -> {
+            ConfirmPhoneNumberScreen(
+                userName = userDisplayName ?: userEmail?.substringBefore("@") ?: "QuadCall User",
+                userEmail = userEmail,
+                userPhotoUrl = userPhotoUrl,
+                isSaving = isSavingPhone,
+                errorMessage = phoneConfirmError ?: profileState.message,
+                onClearError = { viewModel.clearPhoneConfirmError() },
+                onConfirmPhone = { normalizedPhone ->
+                    viewModel.confirmAndSavePhoneNumber(normalizedPhone)
+                },
+                onSwitchAccount = {
+                    signOut(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        onBeforeSignOut = {
+                            viewModel.leaveActiveCall()
+                            onResetOtpSession()
+                        }
+                    )
+                }
+            )
+            return
+        }
+    }
 
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -795,6 +874,7 @@ private fun AuthenticatedQuadCallApp(
                                 onBeforeSignOut = {
                                     viewModel.leaveActiveCall()
                                     prefsRepo.setVerifiedGoogleOtpSessionKey(null)
+                                    onResetOtpSession()
                                 }
                             )
                         },
@@ -1097,7 +1177,11 @@ private fun AuthenticatedQuadCallApp(
                         val profile = (userProfileState as? UiState.Success)?.data
                         SettingsScreen(
                             preferences = preferences,
-                            userEmail = userEmail,
+                            userDisplayName = profile?.name?.takeIf { it.isNotBlank() }
+                                ?: profile?.displayName?.takeIf { it.isNotBlank() }
+                                ?: userDisplayName,
+                            userEmail = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail,
+                            userPhotoUrl = profile?.photoUrl?.takeIf { it.isNotBlank() } ?: userPhotoUrl,
                             linkedPhoneNumber = profile?.phoneNumber,
                             liveKitConfigStatus = liveKitState.configStatus,
                             audioDiagnostics = audioDiagnostics,
@@ -1122,6 +1206,7 @@ private fun AuthenticatedQuadCallApp(
                                     onBeforeSignOut = {
                                         viewModel.leaveActiveCall()
                                         prefsRepo.setVerifiedGoogleOtpSessionKey(null)
+                                        onResetOtpSession()
                                     }
                                 )
                             },

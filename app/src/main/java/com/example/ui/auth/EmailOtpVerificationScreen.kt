@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,10 +26,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,10 +44,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,11 +69,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.data.firestore.EmailOtpRepository
-import com.example.data.firestore.OtpVerifyOutcome
-import com.example.data.model.EmailOtpChallenge
 import com.example.ui.theme.CallAnswerGreen
 import com.example.ui.theme.FiraCodeFontFamily
 import com.example.ui.theme.GlassBackground
@@ -83,140 +84,93 @@ import com.example.ui.theme.GlassSurfaceContainer
 import com.example.ui.theme.GlassSurfaceContainerHigh
 import com.example.ui.theme.GlassSurfaceContainerLow
 import com.example.ui.theme.GlassSurfaceContainerLowest
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.launch
 
 @Composable
 fun EmailOtpVerificationScreen(
-    userEmail: String,
-    sessionKey: String,
-    onOtpVerified: () -> Unit,
-    onSignOut: () -> Unit,
+    uiState: EmailOtpUiState,
+    onVerifyOtp: (String) -> Unit,
+    onResendOtp: () -> Unit,
+    onClearFeedback: () -> Unit,
+    onBackToLogin: () -> Unit,
+    onAuthReady: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val otpFocusRequester = remember { FocusRequester() }
-    val repository = remember(context) { EmailOtpRepository(context) }
 
-    var challengeId by remember(sessionKey) { mutableStateOf<String?>(null) }
-    var otpCode by remember(sessionKey) { mutableStateOf("") }
-    var isSending by remember(sessionKey) { mutableStateOf(true) }
-    var isVerifying by remember(sessionKey) { mutableStateOf(false) }
-    var feedbackMessage by remember(sessionKey) { mutableStateOf<String?>("Sending 6-digit OTP to $userEmail...") }
-    var isFeedbackError by remember(sessionKey) { mutableStateOf(false) }
-    var resendCooldownSec by remember(sessionKey) { mutableIntStateOf(30) }
-    var pendingTimedOut by remember(sessionKey) { mutableStateOf(false) }
+    val targetEmail = uiState.activeEmail.orEmpty()
+    var otpCode by rememberSaveable(targetEmail, uiState.expiresAtMillis) { mutableStateOf("") }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var isLinkingGoogle by remember { mutableStateOf(false) }
+    var googleLinkError by remember { mutableStateOf<String?>(null) }
 
-    val challengeFlow = remember(challengeId) {
-        challengeId?.let { id ->
-            repository.observeChallenge(id).catch { emit(null) }
-        }
-    }
-    val activeChallenge: EmailOtpChallenge? = if (challengeFlow != null) {
-        challengeFlow.collectAsStateWithLifecycle(initialValue = null).value
-    } else {
-        null
+    BackHandler(enabled = !isLinkingGoogle) {
+        onBackToLogin()
     }
 
-    fun dispatchNewOtp() {
-        scope.launch {
-            isSending = true
-            isFeedbackError = false
-            pendingTimedOut = false
-            otpCode = ""
-            feedbackMessage = "Sending 6-digit OTP to $userEmail..."
-            resendCooldownSec = 30
-
-            val result = repository.createAndDispatchChallenge(userEmail)
-            isSending = false
-            result.fold(
-                onSuccess = { newId ->
-                    challengeId = newId
-                },
-                onFailure = { err ->
-                    isFeedbackError = true
-                    feedbackMessage = err.localizedMessage ?: "Failed to send OTP email. Tap Resend OTP."
-                }
-            )
-        }
-    }
-
-    fun submitOtpVerification() {
-        val currentId = challengeId ?: return
-        val clean = otpCode.filter { it.isDigit() }
-        if (clean.length != 6 || isVerifying || isSending) return
-        focusManager.clearFocus()
-        scope.launch {
-            isVerifying = true
-            isFeedbackError = false
-            val verifyResult = repository.verifyOtpCode(currentId, clean)
-            isVerifying = false
-            verifyResult.fold(
-                onSuccess = { outcome ->
-                    when (outcome) {
-                        OtpVerifyOutcome.Verified -> {
-                            isFeedbackError = false
-                            feedbackMessage = "Email verified! Unlocking QuadCall..."
-                            onOtpVerified()
-                        }
-                        is OtpVerifyOutcome.InvalidCode -> {
-                            isFeedbackError = true
-                            feedbackMessage = "Incorrect OTP. ${outcome.remainingAttempts} attempts remaining."
-                        }
-                        is OtpVerifyOutcome.LockedOrExpired -> {
-                            isFeedbackError = true
-                            feedbackMessage = outcome.reason
-                        }
-                    }
-                },
-                onFailure = { err ->
-                    isFeedbackError = true
-                    feedbackMessage = err.localizedMessage ?: "Unable to verify OTP. Please try again."
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(sessionKey) {
-        dispatchNewOtp()
-    }
-
-    LaunchedEffect(resendCooldownSec, challengeId) {
-        if (resendCooldownSec > 0) {
+    LaunchedEffect(uiState.expiresAtMillis, uiState.resendAvailableAtMillis, uiState.isVerified) {
+        nowMillis = System.currentTimeMillis()
+        while (!uiState.isVerified) {
             delay(1000L)
-            resendCooldownSec -= 1
+            nowMillis = System.currentTimeMillis()
         }
     }
 
-    LaunchedEffect(activeChallenge?.id, activeChallenge?.status) {
-        val status = activeChallenge?.status ?: return@LaunchedEffect
-        when (status) {
-            "SENT" -> {
-                pendingTimedOut = false
-                if (!isFeedbackError) {
-                    feedbackMessage = "6-digit OTP sent! Check your inbox (and Spam folder)."
-                }
-            }
-            "FAILED" -> {
-                pendingTimedOut = false
-                isFeedbackError = true
-                feedbackMessage = activeChallenge.errorMessage
-                    ?: "Email delivery failed. Check email provider configuration and tap Resend OTP."
-            }
-            "PENDING" -> {
-                pendingTimedOut = false
-                delay(8000L)
-                if (activeChallenge.status == "PENDING") {
-                    pendingTimedOut = true
-                    isFeedbackError = true
-                    feedbackMessage = "Waiting for email server. Configure EMAIL_OTP_PROVIDER_API_KEY & EMAIL_OTP_FROM_ADDRESS in Secrets, or deploy Cloud Function sendGoogleLoginOtp."
-                }
-            }
+    fun launchGoogleAuthCompletion() {
+        if (Firebase.auth.currentUser != null) {
+            onAuthReady()
+            return
+        }
+        isLinkingGoogle = true
+        googleLinkError = null
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isLinkingGoogle = false
+                onAuthReady()
+            },
+            onUnauthenticated = {
+                onGoogleSignInClicked(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = {
+                        isLinkingGoogle = false
+                        onAuthReady()
+                    },
+                    onAuthError = { msg ->
+                        isLinkingGoogle = false
+                        googleLinkError = msg
+                    },
+                    scope = scope,
+                    onAuthCancelled = {
+                        isLinkingGoogle = false
+                    }
+                )
+            },
+            scope = scope
+        )
+    }
+
+    LaunchedEffect(uiState.isVerified) {
+        if (uiState.isVerified) {
+            launchGoogleAuthCompletion()
         }
     }
+
+    val remainingValiditySec = ((uiState.expiresAtMillis - nowMillis) / 1000L).coerceAtLeast(0L)
+    val resendCooldownSec = (((uiState.resendAvailableAtMillis - nowMillis) + 999L) / 1000L)
+        .coerceAtLeast(0L)
+        .toInt()
+    val expiryMin = remainingValiditySec / 60L
+    val expirySec = remainingValiditySec % 60L
+    val expiryFormatted = "%02d:%02d".format(expiryMin, expirySec)
 
     Box(
         modifier = modifier
@@ -254,8 +208,8 @@ fun EmailOtpVerificationScreen(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                GlassSurfaceContainer.copy(alpha = 0.76f),
-                                GlassSurfaceContainerLow.copy(alpha = 0.66f)
+                                GlassSurfaceContainer.copy(alpha = 0.88f),
+                                GlassSurfaceContainerLow.copy(alpha = 0.82f)
                             )
                         )
                     )
@@ -303,15 +257,19 @@ fun EmailOtpVerificationScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MarkEmailRead,
+                                imageVector = if (uiState.isVerified) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.MarkEmailRead
+                                },
                                 contentDescription = null,
-                                tint = GlassSecondary,
+                                tint = if (uiState.isVerified) CallAnswerGreen else GlassSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = stringResource(R.string.otp_badge_label),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = GlassSecondary,
+                                color = if (uiState.isVerified) CallAnswerGreen else GlassSecondary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -335,10 +293,10 @@ fun EmailOtpVerificationScreen(
                         )
                     }
 
-                    // Target Google Email Pill
+                    // Target Email Pill
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = GlassSurfaceContainerHigh.copy(alpha = 0.55f),
+                        color = GlassSurfaceContainerHigh.copy(alpha = 0.65f),
                         border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.35f))
                     ) {
                         Row(
@@ -353,7 +311,7 @@ fun EmailOtpVerificationScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = userEmail,
+                                text = targetEmail,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = GlassOnSurface,
                                 fontWeight = FontWeight.Medium,
@@ -363,85 +321,124 @@ fun EmailOtpVerificationScreen(
                         }
                     }
 
-                    // 6-Digit OTP Boxes backed by a single accessible BasicTextField
-                    BasicTextField(
-                        value = otpCode,
-                        onValueChange = { raw ->
-                            val digits = raw.filter { it.isDigit() }.take(6)
-                            otpCode = digits
-                            if (isFeedbackError) {
-                                isFeedbackError = false
-                                feedbackMessage = null
-                            }
-                            if (digits.length == 6 && activeChallenge?.status == "SENT") {
-                                submitOtpVerification()
-                            }
-                        },
-                        enabled = !isSending && !isVerifying,
-                        singleLine = true,
-                        cursorBrush = SolidColor(GlassSecondary),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { submitOtpVerification() }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(otpFocusRequester)
-                            .testTag("google_otp_input"),
-                        decorationBox = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { otpFocusRequester.requestFocus() },
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                repeat(6) { index ->
-                                    val ch = otpCode.getOrNull(index)?.toString().orEmpty()
-                                    val isFocusedSlot = index == otpCode.length.coerceAtMost(5)
-                                    val borderColor = when {
-                                        isFeedbackError -> MaterialTheme.colorScheme.error
-                                        ch.isNotEmpty() || isFocusedSlot -> GlassSecondary
-                                        else -> GlassSecondary.copy(alpha = 0.30f)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(54.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(GlassSurfaceContainerLow.copy(alpha = 0.72f))
-                                            .border(1.2.dp, borderColor, RoundedCornerShape(14.dp)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = ch.ifEmpty { "•" },
-                                            style = MaterialTheme.typography.headlineSmall.copy(
-                                                fontFamily = FiraCodeFontFamily
-                                            ),
-                                            color = if (ch.isNotEmpty()) GlassOnSurface else GlassOnSurfaceVariant.copy(alpha = 0.45f),
-                                            fontWeight = FontWeight.Bold
-                                        )
+                    if (!uiState.isVerified) {
+                        // 5-Minute Validity Pill
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = null,
+                                tint = if (remainingValiditySec == 0L) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    GlassSecondary
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (remainingValiditySec > 0L) {
+                                    "Valid for $expiryFormatted"
+                                } else {
+                                    "OTP expired • tap Resend OTP"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (remainingValiditySec == 0L) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    GlassSecondary
+                                }
+                            )
+                        }
+
+                        // 6-Digit OTP Slots
+                        BasicTextField(
+                            value = otpCode,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }.take(6)
+                                otpCode = digits
+                                if (uiState.isError) onClearFeedback()
+                                if (digits.length == 6 && !uiState.isSending && !uiState.isLockedOrExpired) {
+                                    focusManager.clearFocus()
+                                    onVerifyOtp(digits)
+                                }
+                            },
+                            enabled = !uiState.isSending,
+                            singleLine = true,
+                            cursorBrush = SolidColor(GlassSecondary),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    onVerifyOtp(otpCode)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(otpFocusRequester)
+                                .testTag("google_otp_input"),
+                            decorationBox = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { otpFocusRequester.requestFocus() },
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    repeat(6) { index ->
+                                        val ch = otpCode.getOrNull(index)?.toString().orEmpty()
+                                        val isFocusedSlot = index == otpCode.length.coerceAtMost(5)
+                                        val borderColor = when {
+                                            uiState.isError -> MaterialTheme.colorScheme.error
+                                            ch.isNotEmpty() || isFocusedSlot -> GlassSecondary
+                                            else -> GlassSecondary.copy(alpha = 0.30f)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(54.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(GlassSurfaceContainerLow.copy(alpha = 0.72f))
+                                                .border(1.2.dp, borderColor, RoundedCornerShape(14.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = ch.ifEmpty { "•" },
+                                                style = MaterialTheme.typography.headlineSmall.copy(
+                                                    fontFamily = FiraCodeFontFamily
+                                                ),
+                                                color = if (ch.isNotEmpty()) {
+                                                    GlassOnSurface
+                                                } else {
+                                                    GlassOnSurfaceVariant.copy(alpha = 0.45f)
+                                                },
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
 
-                    if (feedbackMessage != null) {
-                        val isSuccessTone = activeChallenge?.status == "SENT" && !isFeedbackError
+                    val bannerText = googleLinkError ?: uiState.feedbackMessage
+                    val bannerIsError = googleLinkError != null || uiState.isError
+                    if (bannerText != null) {
+                        val isSuccessTone = !bannerIsError
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = when {
-                                isFeedbackError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                                bannerIsError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
                                 isSuccessTone -> CallAnswerGreen.copy(alpha = 0.16f)
                                 else -> GlassSurfaceContainerHigh.copy(alpha = 0.85f)
                             },
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = when {
-                                    isFeedbackError -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                                    bannerIsError -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
                                     isSuccessTone -> CallAnswerGreen.copy(alpha = 0.50f)
                                     else -> GlassSecondary.copy(alpha = 0.40f)
                                 }
@@ -455,7 +452,7 @@ fun EmailOtpVerificationScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                if ((isSending || (activeChallenge?.status == "PENDING" && !pendingTimedOut)) && !isFeedbackError) {
+                                if ((uiState.isSending || isLinkingGoogle) && !bannerIsError) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
@@ -464,12 +461,11 @@ fun EmailOtpVerificationScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                 }
                                 Text(
-                                    text = feedbackMessage.orEmpty(),
+                                    text = bannerText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = when {
-                                        isFeedbackError -> MaterialTheme.colorScheme.onErrorContainer
-                                        isSuccessTone -> CallAnswerGreen
-                                        else -> GlassSecondary
+                                        bannerIsError -> MaterialTheme.colorScheme.onErrorContainer
+                                        else -> CallAnswerGreen
                                     },
                                     textAlign = TextAlign.Center
                                 )
@@ -477,60 +473,101 @@ fun EmailOtpVerificationScreen(
                         }
                     }
 
-                    // Glowing Verify OTP Button
-                    val canVerify = otpCode.length == 6 && !isSending && !isVerifying &&
-                        activeChallenge?.status != "FAILED" && activeChallenge?.status != "LOCKED"
-                    Button(
-                        onClick = { submitOtpVerification() },
-                        enabled = canVerify,
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(0.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color.White,
-                            disabledContainerColor = Color.Transparent
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            GlassSecondary.copy(alpha = if (canVerify) 0.65f else 0.25f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .shadow(
-                                elevation = if (canVerify) 18.dp else 0.dp,
-                                shape = RoundedCornerShape(999.dp),
-                                ambientColor = GlassPrimaryContainer.copy(alpha = 0.65f),
-                                spotColor = GlassSecondary.copy(alpha = 0.55f)
-                            )
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = if (canVerify) {
-                                        listOf(GlassPrimaryContainer, GlassInversePrimary)
-                                    } else {
-                                        listOf(
-                                            GlassSurfaceContainerHigh.copy(alpha = 0.55f),
-                                            GlassSurfaceContainerHigh.copy(alpha = 0.55f)
-                                        )
-                                    }
-                                ),
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .testTag("verify_otp_button")
-                    ) {
-                        if (isVerifying) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.2.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
+                    if (uiState.isVerified) {
                         Text(
-                            text = stringResource(R.string.otp_verify_cta),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (canVerify) Color.White else GlassOnSurfaceVariant
+                            text = stringResource(R.string.otp_verified_sync_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassOnSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
+                        Button(
+                            onClick = { launchGoogleAuthCompletion() },
+                            enabled = !isLinkingGoogle,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White,
+                                disabledContainerColor = Color.Transparent
+                            ),
+                            border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .background(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(GlassPrimaryContainer, GlassInversePrimary)
+                                    ),
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .testTag("otp_complete_google_signin_button")
+                        ) {
+                            if (isLinkingGoogle) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+                            Text(
+                                text = stringResource(R.string.otp_complete_signin_cta),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                        }
+                    } else {
+                        val canVerify = otpCode.length == 6 &&
+                            !uiState.isSending &&
+                            !uiState.isLockedOrExpired &&
+                            remainingValiditySec > 0L
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                onVerifyOtp(otpCode)
+                            },
+                            enabled = canVerify,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White,
+                                disabledContainerColor = Color.Transparent
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                GlassSecondary.copy(alpha = if (canVerify) 0.65f else 0.25f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .shadow(
+                                    elevation = if (canVerify) 18.dp else 0.dp,
+                                    shape = RoundedCornerShape(999.dp),
+                                    ambientColor = GlassPrimaryContainer.copy(alpha = 0.65f),
+                                    spotColor = GlassSecondary.copy(alpha = 0.55f)
+                                )
+                                .background(
+                                    brush = Brush.horizontalGradient(
+                                        colors = if (canVerify) {
+                                            listOf(GlassPrimaryContainer, GlassInversePrimary)
+                                        } else {
+                                            listOf(
+                                                GlassSurfaceContainerHigh.copy(alpha = 0.55f),
+                                                GlassSurfaceContainerHigh.copy(alpha = 0.55f)
+                                            )
+                                        }
+                                    ),
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .testTag("verify_otp_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.otp_verify_cta),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (canVerify) Color.White else GlassOnSurfaceVariant
+                            )
+                        }
                     }
 
                     Row(
@@ -538,40 +575,47 @@ fun EmailOtpVerificationScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = { dispatchNewOtp() },
-                            enabled = !isSending && !isVerifying && resendCooldownSec == 0,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("resend_otp_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (resendCooldownSec == 0) GlassSecondary else GlassOnSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (resendCooldownSec > 0) {
-                                    "${stringResource(R.string.otp_resend_cta)} (${resendCooldownSec}s)"
-                                } else {
-                                    stringResource(R.string.otp_resend_cta)
+                        if (!uiState.isVerified) {
+                            TextButton(
+                                onClick = {
+                                    otpCode = ""
+                                    onResendOtp()
                                 },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (resendCooldownSec == 0) GlassSecondary else GlassOnSurfaceVariant
-                            )
+                                enabled = !uiState.isSending && resendCooldownSec == 0,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("resend_otp_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (resendCooldownSec == 0) GlassSecondary else GlassOnSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (resendCooldownSec > 0) {
+                                        "${stringResource(R.string.otp_resend_cta)} (${resendCooldownSec}s)"
+                                    } else {
+                                        stringResource(R.string.otp_resend_cta)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (resendCooldownSec == 0) GlassSecondary else GlassOnSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
                         }
 
                         TextButton(
-                            onClick = onSignOut,
-                            enabled = !isVerifying,
+                            onClick = onBackToLogin,
+                            enabled = !isLinkingGoogle && !uiState.isSending,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("otp_sign_out_button")
+                                .testTag("otp_back_to_login_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = GlassOnSurfaceVariant

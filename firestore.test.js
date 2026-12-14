@@ -572,3 +572,37 @@ test("Message alerts isolate incoming chat notifications to recipient and block 
     bobDb.collection("message_alerts").doc("msg_alert_1").delete()
   );
 });
+
+test("Google Sign-In phone confirmation stores { uid, name, email, photoUrl, phoneNumber, fcmToken } securely", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const validHash = "b".repeat(64);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uid: ALICE_UID,
+      displayName: "Alice Google",
+      name: "Alice Google",
+      email: "alice@gmail.com",
+      photoUrl: "https://lh3.googleusercontent.com/a/example",
+      phoneNumber: "+919876543210",
+      phoneHash: validHash,
+      fcmToken: "fcm_token_google_signin_123456",
+      dialCode: "112233",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Spoofed uid or cross-user read blocked
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      uid: BOB_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+});
+

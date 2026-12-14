@@ -21,6 +21,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "SENDGRID_FROM_EMAIL", "\"sushantquadcall@gmail.com\"")
 
     val targetAbi = providers.gradleProperty("targetAbi").orNull
     if (!targetAbi.isNullOrBlank() && targetAbi != "all") {
@@ -145,7 +146,7 @@ dependencies {
   implementation(libs.mlkit.barcode.scanning)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

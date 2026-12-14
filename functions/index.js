@@ -141,31 +141,8 @@ async function dispatchOtpEmail({ toEmail, otp }) {
     </div>
   `.trim();
 
-  const brevoKey = process.env.BREVO_API_KEY || "";
   const resendKey = process.env.RESEND_API_KEY || "";
   const fromEmail = process.env.OTP_FROM_EMAIL || process.env.SMTP_USER || "";
-
-  if (brevoKey && fromEmail) {
-    const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        "api-key": brevoKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        sender: { name: "QuadCall", email: fromEmail },
-        to: [{ email: toEmail }],
-        subject,
-        htmlContent: htmlBody,
-        textContent: textBody,
-      }),
-    });
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Brevo API error ${resp.status}: ${errText}`);
-    }
-    return;
-  }
 
   if (resendKey && fromEmail) {
     const resp = await fetch("https://api.resend.com/emails", {
@@ -212,7 +189,7 @@ async function dispatchOtpEmail({ toEmail, otp }) {
   }
 
   throw new Error(
-    "Email provider not configured in Cloud Functions. Set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER/SMTP_PASS."
+    "Email provider not configured in Cloud Functions. Set RESEND_API_KEY or SMTP_USER/SMTP_PASS."
   );
 }
 

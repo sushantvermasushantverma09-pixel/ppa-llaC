@@ -100,7 +100,9 @@ data class AppPreferences(
 data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val uid: String = "",
     val displayName: String = "",
+    val name: String = "",
     val email: String? = null,
     val dialCode: String = "",
     val photoUrl: String? = null,

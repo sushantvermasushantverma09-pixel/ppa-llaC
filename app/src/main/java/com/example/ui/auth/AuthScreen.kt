@@ -1,11 +1,9 @@
 package com.example.ui.auth
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
-import android.util.Patterns
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,7 +14,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,41 +23,38 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,8 +66,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -81,10 +75,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -96,8 +90,6 @@ import com.example.ui.theme.GlassBackground
 import com.example.ui.theme.GlassInversePrimary
 import com.example.ui.theme.GlassOnSurface
 import com.example.ui.theme.GlassOnSurfaceVariant
-import com.example.ui.theme.GlassOnTertiary
-import com.example.ui.theme.GlassOutline
 import com.example.ui.theme.GlassPrimary
 import com.example.ui.theme.GlassPrimaryContainer
 import com.example.ui.theme.GlassSecondary
@@ -112,20 +104,29 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-@SuppressLint("DiscouragedApi")
-private fun resolveWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+internal fun resolveWebClientId(context: Context): String? {
+    return try {
+        context.getString(R.string.default_web_client_id)
+            .trim()
+            .takeIf { it.isNotBlank() && !it.startsWith("TODO", ignoreCase = true) }
+    } catch (_: Exception) {
+        null
+    }
 }
 
 fun attemptAutoSignIn(
@@ -140,7 +141,8 @@ fun attemptAutoSignIn(
         return
     }
     val clientId = resolveWebClientId(context)
-    if (clientId == null) {
+    val activity = context.findActivity()
+    if (clientId == null || activity == null) {
         onUnauthenticated()
         return
     }
@@ -154,7 +156,7 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -162,6 +164,8 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: NoCredentialException) {
             onUnauthenticated()
         } catch (_: Exception) {
@@ -180,7 +184,12 @@ fun onGoogleSignInClicked(
 ) {
     val clientId = resolveWebClientId(context)
     if (clientId == null) {
-        onAuthError("Google Sign-In configuration missing: add app/google-services.json and rebuild.")
+        onAuthError(context.getString(R.string.auth_missing_client_id_error))
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Unable to launch Google Sign-In from this screen context.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -189,24 +198,25 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
-            val activityContext = context as? Activity ?: context
-            val cred = credentialManager.getCredential(activityContext, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type")
+                onAuthError("Unexpected credential response received from Google.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credentials found on device: ${e.message}", e)
-            onAuthError("No Google account found on this device. Add a Google account in Settings and try again.")
+            onAuthError("No Google account found on this device. Add a Google account in device Settings and try again.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
         }
     }
 }
@@ -234,6 +244,9 @@ fun signOut(
 
 @Composable
 fun AuthScreen(
+    otpUiState: EmailOtpUiState = EmailOtpUiState(),
+    onSendEmailOtp: (String) -> Unit = {},
+    onClearOtpFeedback: () -> Unit = {},
     onAuthSuccess: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -241,101 +254,14 @@ fun AuthScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val webClientId = remember(context) { resolveWebClientId(context) }
 
-    var identifier by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var isSignUpMode by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
+    var emailInput by rememberSaveable { mutableStateOf("") }
     var isGoogleLoading by remember { mutableStateOf(false) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
-    var isFeedbackError by remember { mutableStateOf(false) }
-    var showForgotDialog by remember { mutableStateOf(false) }
+    var googleFeedbackMessage by remember { mutableStateOf<String?>(null) }
 
-    val anyBusy = isLoading || isGoogleLoading
-
-    fun submitEmailPassword() {
-        focusManager.clearFocus()
-        val trimmedId = identifier.trim()
-        val trimmedPw = password.trim()
-        if (trimmedId.isEmpty() || trimmedPw.isEmpty()) {
-            isFeedbackError = true
-            feedbackMessage = "Enter your email or phone and password to continue."
-            return
-        }
-        if (!Patterns.EMAIL_ADDRESS.matcher(trimmedId).matches()) {
-            isFeedbackError = true
-            feedbackMessage = "Please enter a valid email address for password login, or tap Continue with Google."
-            return
-        }
-        if (isSignUpMode && trimmedPw.length < 6) {
-            isFeedbackError = true
-            feedbackMessage = "Password must be at least 6 characters."
-            return
-        }
-
-        isLoading = true
-        isFeedbackError = false
-        feedbackMessage = if (isSignUpMode) {
-            "Creating your encrypted QuadCall account..."
-        } else {
-            "Connecting to QuadCall encrypted servers..."
-        }
-
-        scope.launch {
-            try {
-                if (isSignUpMode) {
-                    Firebase.auth.createUserWithEmailAndPassword(trimmedId, trimmedPw).await()
-                } else {
-                    Firebase.auth.signInWithEmailAndPassword(trimmedId, trimmedPw).await()
-                }
-                isLoading = false
-                onAuthSuccess()
-            } catch (e: FirebaseAuthException) {
-                isLoading = false
-                isFeedbackError = true
-                feedbackMessage = when (e.errorCode) {
-                    "ERROR_OPERATION_NOT_ALLOWED" ->
-                        "Email/Password sign-in is disabled on this project. Use Continue with Google below."
-                    "ERROR_INVALID_CREDENTIAL",
-                    "ERROR_WRONG_PASSWORD",
-                    "ERROR_USER_NOT_FOUND" ->
-                        "Incorrect email or password. Try again or use Continue with Google."
-                    "ERROR_EMAIL_ALREADY_IN_USE" ->
-                        "An account with this email already exists. Switch to Login."
-                    else -> e.localizedMessage ?: "Authentication failed. Try Continue with Google."
-                }
-            } catch (e: Exception) {
-                isLoading = false
-                isFeedbackError = true
-                feedbackMessage = e.localizedMessage ?: "Unable to connect. Try Continue with Google."
-            }
-        }
-    }
-
-    fun sendPasswordReset(targetEmail: String) {
-        val clean = targetEmail.trim()
-        if (!Patterns.EMAIL_ADDRESS.matcher(clean).matches()) {
-            isFeedbackError = true
-            feedbackMessage = "Enter a valid email address to receive a password reset link."
-            return
-        }
-        isLoading = true
-        isFeedbackError = false
-        feedbackMessage = "Sending password reset email..."
-        scope.launch {
-            try {
-                Firebase.auth.sendPasswordResetEmail(clean).await()
-                isLoading = false
-                isFeedbackError = false
-                feedbackMessage = "Password reset link sent to $clean."
-            } catch (e: Exception) {
-                isLoading = false
-                isFeedbackError = true
-                feedbackMessage = e.localizedMessage ?: "Unable to send reset email."
-            }
-        }
-    }
+    val combinedError = googleFeedbackMessage ?: otpUiState.feedbackMessage?.takeIf { otpUiState.isError }
+    val anyBusy = isGoogleLoading || otpUiState.isSending
 
     Box(
         modifier = modifier
@@ -345,12 +271,11 @@ fun AuthScreen(
                     colors = listOf(
                         GlassSurfaceContainerLowest,
                         GlassBackground,
-                        GlassOnTertiary.copy(alpha = 0.72f)
+                        Color(0xFF0E1730)
                     )
                 )
             )
     ) {
-        // Atmospheric Glows & 3D Floating Spheres behind the Frosted Glass Card
         GlassmorphismBackdropSpheres(modifier = Modifier.fillMaxSize())
 
         Box(
@@ -360,23 +285,22 @@ fun AuthScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Frosted 3D Glass Login Card
             Box(
                 modifier = Modifier
-                    .widthIn(max = 400.dp)
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .shadow(
                         elevation = 28.dp,
                         shape = RoundedCornerShape(28.dp),
-                        ambientColor = GlassSecondary.copy(alpha = 0.35f),
-                        spotColor = GlassSecondary.copy(alpha = 0.45f)
+                        ambientColor = GlassSecondary.copy(alpha = 0.28f),
+                        spotColor = GlassSecondary.copy(alpha = 0.36f)
                     )
                     .clip(RoundedCornerShape(28.dp))
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                GlassSurfaceContainer.copy(alpha = 0.72f),
-                                GlassSurfaceContainerLow.copy(alpha = 0.62f)
+                                GlassSurfaceContainer.copy(alpha = 0.94f),
+                                GlassSurfaceContainerLow.copy(alpha = 0.92f)
                             )
                         )
                     )
@@ -384,9 +308,8 @@ fun AuthScreen(
                         width = 1.dp,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.28f),
-                                GlassSecondary.copy(alpha = 0.52f),
-                                GlassSecondary.copy(alpha = 0.24f)
+                                GlassSecondary.copy(alpha = 0.55f),
+                                GlassSecondary.copy(alpha = 0.22f)
                             )
                         ),
                         shape = RoundedCornerShape(28.dp)
@@ -396,289 +319,251 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                        .padding(horizontal = 24.dp, vertical = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Brand Logo & Welcome Header
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // Brand Logo & Wordmark
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        QuadCallLogoBadge(modifier = Modifier.size(48.dp))
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = GlassOnSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // E2EE Encrypted Calling Badge
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = GlassSecondary.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("auth_e2ee_badge")
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            QuadCallLogoBadge(modifier = Modifier.size(48.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = GlassSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = GlassOnSurface,
+                                text = stringResource(R.string.auth_e2ee_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GlassSecondary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(2.dp))
-
-                        AnimatedContent(
-                            targetState = isSignUpMode,
-                            label = "auth_header_transition"
-                        ) { signUp ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        if (signUp) R.string.auth_create_account else R.string.auth_welcome_back
-                                    ),
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    color = GlassOnSurface,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (signUp) R.string.auth_signup_subtitle else R.string.auth_login_subtitle
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = GlassOnSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
                     }
 
-                    // Email or Phone Pill Input
+                    // Headline & Subtitle
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = stringResource(R.string.auth_email_or_phone_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GlassOnSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                            text = stringResource(R.string.auth_welcome_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = GlassOnSurface,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
                         )
-                        OutlinedTextField(
-                            value = identifier,
-                            onValueChange = {
-                                identifier = it
-                                if (feedbackMessage != null) feedbackMessage = null
-                            },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.auth_email_placeholder),
-                                    color = GlassOutline
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = GlassSecondary.copy(alpha = 0.85f)
-                                )
-                            },
-                            singleLine = true,
-                            enabled = !anyBusy,
-                            shape = RoundedCornerShape(999.dp),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.55f),
-                                unfocusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.40f),
-                                focusedBorderColor = GlassSecondary,
-                                unfocusedBorderColor = GlassSecondary.copy(alpha = 0.40f),
-                                focusedTextColor = GlassOnSurface,
-                                unfocusedTextColor = GlassOnSurface,
-                                cursorColor = GlassSecondary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("login_identifier_input")
+                        Text(
+                            text = stringResource(R.string.auth_welcome_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GlassOnSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
 
-                    // Password Pill Input + Visibility Eye Toggle
+                    // Key QuadCall Highlights
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.auth_password_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GlassOnSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                        WelcomeFeatureRow(
+                            icon = Icons.Rounded.Lock,
+                            text = "DTLS-SRTP encrypted voice, video & private chats"
                         )
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = {
-                                password = it
-                                if (feedbackMessage != null) feedbackMessage = null
-                            },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.auth_password_placeholder),
-                                    color = GlassOutline
-                                )
-                            },
-                            visualTransformation = if (passwordVisible) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { passwordVisible = !passwordVisible },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("login_password_toggle")
-                                ) {
-                                    Icon(
-                                        imageVector = if (passwordVisible) {
-                                            Icons.Rounded.Visibility
-                                        } else {
-                                            Icons.Rounded.VisibilityOff
-                                        },
-                                        contentDescription = stringResource(
-                                            if (passwordVisible) R.string.auth_hide_password else R.string.auth_show_password
-                                        ),
-                                        tint = GlassOnSurfaceVariant
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            enabled = !anyBusy,
-                            shape = RoundedCornerShape(999.dp),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = { submitEmailPassword() }
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.55f),
-                                unfocusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.40f),
-                                focusedBorderColor = GlassSecondary,
-                                unfocusedBorderColor = GlassSecondary.copy(alpha = 0.40f),
-                                focusedTextColor = GlassOnSurface,
-                                unfocusedTextColor = GlassOnSurface,
-                                cursorColor = GlassSecondary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("login_password_input")
+                        WelcomeFeatureRow(
+                            icon = Icons.Rounded.GraphicEq,
+                            text = "Real-time RNNoise cancellation & 3D spatial audio"
+                        )
+                        WelcomeFeatureRow(
+                            icon = Icons.Rounded.Group,
+                            text = "Up to 4 callers with SHA-256 phonebook sync"
                         )
                     }
 
-                    // Forgot Password Link
-                    if (!isSignUpMode) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            TextButton(
-                                onClick = {
-                                    if (Patterns.EMAIL_ADDRESS.matcher(identifier.trim()).matches()) {
-                                        sendPasswordReset(identifier)
-                                    } else {
-                                        showForgotDialog = true
-                                    }
-                                },
-                                enabled = !anyBusy,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("forgot_password_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.auth_forgot_password),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = GlassSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    // Inline Status / Error Feedback
-                    if (feedbackMessage != null) {
+                    // Missing Web Client ID Setup Warning (Graceful Fallback, Never Crashes)
+                    if (webClientId == null) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = if (isFeedbackError) {
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
-                            } else {
-                                GlassSurfaceContainerHigh.copy(alpha = 0.88f)
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isFeedbackError) {
-                                    MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                                } else {
-                                    GlassSecondary.copy(alpha = 0.45f)
-                                }
-                            ),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_missing_config_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.auth_missing_client_id_error),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+
+                    // Error Feedback Banner (Email OTP or Google Sign-In)
+                    if (combinedError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_feedback_banner")
                         ) {
                             Text(
-                                text = feedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isFeedbackError) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    GlassSecondary
-                                },
+                                text = combinedError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
                         }
                     }
 
-                    // Glowing Electric Blue LOGIN / SIGN UP Button
-                    Button(
-                        onClick = { submitEmailPassword() },
-                        enabled = !anyBusy,
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(0.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color.White,
-                            disabledContainerColor = Color.Transparent
-                        ),
-                        border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .shadow(
-                                elevation = 18.dp,
-                                shape = RoundedCornerShape(999.dp),
-                                ambientColor = GlassPrimaryContainer.copy(alpha = 0.65f),
-                                spotColor = GlassSecondary.copy(alpha = 0.55f)
-                            )
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(GlassPrimaryContainer, GlassInversePrimary)
-                                ),
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .testTag("email_login_button")
+                    // Email OTP Sign-In Form
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.2.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
-                        Text(
-                            text = stringResource(
-                                if (isSignUpMode) R.string.auth_signup_cta else R.string.auth_login_cta
+                        OutlinedTextField(
+                            value = emailInput,
+                            onValueChange = { next ->
+                                emailInput = next
+                                googleFeedbackMessage = null
+                                onClearOtpFeedback()
+                            },
+                            enabled = !anyBusy,
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.auth_email_otp_label)) },
+                            placeholder = { Text(stringResource(R.string.auth_email_otp_placeholder)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Email,
+                                    contentDescription = null,
+                                    tint = GlassSecondary
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Send
                             ),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
+                            keyboardActions = KeyboardActions(
+                                onSend = {
+                                    focusManager.clearFocus()
+                                    googleFeedbackMessage = null
+                                    onSendEmailOtp(emailInput)
+                                }
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = GlassSecondary,
+                                unfocusedBorderColor = GlassSecondary.copy(alpha = 0.35f),
+                                focusedLabelColor = GlassSecondary,
+                                unfocusedLabelColor = GlassOnSurfaceVariant,
+                                focusedTextColor = GlassOnSurface,
+                                unfocusedTextColor = GlassOnSurface,
+                                cursorColor = GlassSecondary,
+                                focusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.72f),
+                                unfocusedContainerColor = GlassSurfaceContainerLow.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_otp_input")
                         )
+
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                googleFeedbackMessage = null
+                                onSendEmailOtp(emailInput)
+                            },
+                            enabled = !anyBusy,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White,
+                                disabledContainerColor = Color.Transparent
+                            ),
+                            border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .shadow(
+                                    elevation = 14.dp,
+                                    shape = RoundedCornerShape(999.dp),
+                                    ambientColor = GlassPrimaryContainer.copy(alpha = 0.55f),
+                                    spotColor = GlassSecondary.copy(alpha = 0.45f)
+                                )
+                                .background(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(GlassPrimaryContainer, GlassInversePrimary)
+                                    ),
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .testTag("send_email_otp_button")
+                        ) {
+                            if (otpUiState.isSending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = stringResource(R.string.auth_sending_otp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Email,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.auth_send_otp_cta),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
                     }
 
                     // OR Divider
@@ -689,24 +574,24 @@ fun AuthScreen(
                     ) {
                         HorizontalDivider(
                             modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                            color = GlassSecondary.copy(alpha = 0.25f)
                         )
                         Text(
                             text = stringResource(R.string.auth_or),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = GlassOnSurfaceVariant
                         )
                         HorizontalDivider(
                             modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                            color = GlassSecondary.copy(alpha = 0.25f)
                         )
                     }
 
                     // Continue with Google Pill Button
-                    OutlinedButton(
+                    Button(
                         onClick = {
-                            feedbackMessage = null
-                            isFeedbackError = false
+                            googleFeedbackMessage = null
+                            onClearOtpFeedback()
                             isGoogleLoading = true
                             onGoogleSignInClicked(
                                 context = context,
@@ -717,8 +602,7 @@ fun AuthScreen(
                                 },
                                 onAuthError = { msg ->
                                     isGoogleLoading = false
-                                    isFeedbackError = true
-                                    feedbackMessage = msg
+                                    googleFeedbackMessage = msg
                                 },
                                 scope = scope,
                                 onAuthCancelled = {
@@ -728,14 +612,22 @@ fun AuthScreen(
                         },
                         enabled = !anyBusy,
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.38f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = GlassSurfaceContainerHigh.copy(alpha = 0.45f),
-                            contentColor = GlassOnSurface
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GlassSurfaceContainerHigh,
+                            contentColor = GlassOnSurface,
+                            disabledContainerColor = GlassSurfaceContainerHigh.copy(alpha = 0.7f)
                         ),
+                        border = BorderStroke(1.2.dp, GlassSecondary.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = RoundedCornerShape(999.dp),
+                                ambientColor = GlassSecondary.copy(alpha = 0.28f),
+                                spotColor = GlassSecondary.copy(alpha = 0.36f)
+                            )
                             .testTag("google_sign_in_button")
                     ) {
                         if (isGoogleLoading) {
@@ -744,101 +636,65 @@ fun AuthScreen(
                                 color = GlassSecondary,
                                 strokeWidth = 2.2.dp
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "Signing in...",
+                                text = stringResource(R.string.auth_signing_in),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = GlassOnSurface
                             )
                         } else {
                             GoogleGIcon(modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 text = stringResource(R.string.auth_continue_google),
                                 style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
                                 color = GlassOnSurface
                             )
                         }
-                    }
-
-                    // Sign Up / Login Mode Toggle Footer
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (isSignUpMode) R.string.auth_has_account else R.string.auth_no_account
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = GlassOnSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(
-                                if (isSignUpMode) R.string.auth_login_link else R.string.auth_sign_up_link
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GlassSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = !anyBusy) {
-                                    isSignUpMode = !isSignUpMode
-                                    feedbackMessage = null
-                                }
-                                .padding(horizontal = 6.dp, vertical = 10.dp)
-                                .testTag("toggle_signup_mode_button")
-                        )
                     }
                 }
             }
         }
     }
+}
 
-    if (showForgotDialog) {
-        var resetEmailDraft by remember { mutableStateOf(identifier.trim()) }
-        AlertDialog(
-            onDismissRequest = { showForgotDialog = false },
-            containerColor = GlassSurfaceContainerHigh,
-            titleContentColor = GlassOnSurface,
-            textContentColor = GlassOnSurfaceVariant,
-            title = { Text("Reset Password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your QuadCall account email to receive a password reset link.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = resetEmailDraft,
-                        onValueChange = { resetEmailDraft = it },
-                        label = { Text("Email address") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showForgotDialog = false
-                        sendPasswordReset(resetEmailDraft)
-                    },
-                    enabled = Patterns.EMAIL_ADDRESS.matcher(resetEmailDraft.trim()).matches()
-                ) {
-                    Text("Send Link")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showForgotDialog = false }) {
-                    Text("Cancel")
-                }
+@Composable
+private fun WelcomeFeatureRow(
+    icon: ImageVector,
+    text: String
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = GlassSurfaceContainerLow.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, GlassSecondary.copy(alpha = 0.16f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(GlassSecondary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = GlassSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
             }
-        )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = GlassOnSurface
+            )
+        }
     }
 }
 
@@ -859,10 +715,10 @@ internal fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
         val w = size.width
         val h = size.height
 
-        // Ambient violet top-left radial glow
+        // Ambient indigo top-left radial glow
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(GlassTertiaryContainer.copy(alpha = 0.34f), Color.Transparent),
+                colors = listOf(GlassTertiaryContainer.copy(alpha = 0.30f), Color.Transparent),
                 center = Offset(w * 0.05f, h * 0.08f),
                 radius = w * 0.65f
             ),
@@ -870,10 +726,10 @@ internal fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
             center = Offset(w * 0.05f, h * 0.08f)
         )
 
-        // Ambient electric blue bottom-right radial glow
+        // Ambient cyan bottom-right radial glow
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(GlassPrimaryContainer.copy(alpha = 0.28f), Color.Transparent),
+                colors = listOf(GlassSecondary.copy(alpha = 0.22f), Color.Transparent),
                 center = Offset(w * 0.92f, h * 0.90f),
                 radius = w * 0.68f
             ),
@@ -881,61 +737,61 @@ internal fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
             center = Offset(w * 0.92f, h * 0.90f)
         )
 
-        // Sphere 1: Large 3D Purple Orb (top-left)
-        val purpleRadius = 88.dp.toPx()
-        val purpleCenter = Offset(w * 0.04f, h * 0.14f + floatOffset.dp.toPx())
+        // Sphere 1: Large Indigo Orb (top-left)
+        val indigoRadius = 84.dp.toPx()
+        val indigoCenter = Offset(w * 0.04f, h * 0.14f + floatOffset.dp.toPx())
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
                     GlassTertiary,
                     GlassTertiaryContainer,
-                    Color(0xFF25005A)
+                    Color(0xFF1E1B4B)
                 ),
-                center = purpleCenter - Offset(purpleRadius * 0.32f, purpleRadius * 0.34f),
-                radius = purpleRadius * 1.45f
+                center = indigoCenter - Offset(indigoRadius * 0.32f, indigoRadius * 0.34f),
+                radius = indigoRadius * 1.45f
             ),
-            radius = purpleRadius,
-            center = purpleCenter,
-            alpha = 0.92f
+            radius = indigoRadius,
+            center = indigoCenter,
+            alpha = 0.86f
         )
 
-        // Sphere 2: Small 3D Cyan Orb (top-right)
-        val smallCyanRadius = 16.dp.toPx()
+        // Sphere 2: Small Cyan Orb (top-right)
+        val smallCyanRadius = 15.dp.toPx()
         val smallCyanCenter = Offset(w * 0.88f, h * 0.17f - (floatOffset * 0.7f).dp.toPx())
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFFD8F6FF),
+                    Color(0xFFE0F2FE),
                     GlassSecondary,
-                    Color(0xFF004E5C)
+                    Color(0xFF075985)
                 ),
                 center = smallCyanCenter - Offset(smallCyanRadius * 0.30f, smallCyanRadius * 0.32f),
                 radius = smallCyanRadius * 1.4f
             ),
             radius = smallCyanRadius,
             center = smallCyanCenter,
-            alpha = 0.88f
+            alpha = 0.90f
         )
 
-        // Sphere 3: Large 3D Cyan Orb (bottom-right)
-        val largeCyanRadius = 96.dp.toPx()
+        // Sphere 3: Large Cyan Orb (bottom-right)
+        val largeCyanRadius = 92.dp.toPx()
         val largeCyanCenter = Offset(w * 0.96f, h * 0.86f - floatOffset.dp.toPx())
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color(0xFFD8F6FF),
+                    Color(0xFFE0F2FE),
                     GlassSecondary,
-                    Color(0xFF004E5C)
+                    Color(0xFF0C4A6E)
                 ),
                 center = largeCyanCenter - Offset(largeCyanRadius * 0.32f, largeCyanRadius * 0.34f),
                 radius = largeCyanRadius * 1.45f
             ),
             radius = largeCyanRadius,
             center = largeCyanCenter,
-            alpha = 0.84f
+            alpha = 0.78f
         )
 
-        // Sphere 4: Small 3D Blue Orb (bottom-left)
+        // Sphere 4: Small Cyan-Blue Orb (bottom-left)
         val smallBlueRadius = 12.dp.toPx()
         val smallBlueCenter = Offset(w * 0.10f, h * 0.81f + (floatOffset * 0.8f).dp.toPx())
         drawCircle(
@@ -943,7 +799,7 @@ internal fun GlassmorphismBackdropSpheres(modifier: Modifier = Modifier) {
                 colors = listOf(
                     GlassPrimary,
                     GlassPrimaryContainer,
-                    Color(0xFF00174B)
+                    Color(0xFF0C4A6E)
                 ),
                 center = smallBlueCenter - Offset(smallBlueRadius * 0.30f, smallBlueRadius * 0.32f),
                 radius = smallBlueRadius * 1.4f
@@ -977,7 +833,7 @@ internal fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
             )
             .border(
                 width = 1.dp,
-                color = GlassSecondary.copy(alpha = 0.65f),
+                color = GlassSecondary.copy(alpha = 0.70f),
                 shape = RoundedCornerShape(14.dp)
             ),
         contentAlignment = Alignment.Center
@@ -985,7 +841,6 @@ internal fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
         Canvas(modifier = Modifier.size(28.dp)) {
             val s = size.minDimension / 40f
 
-            // Classic phone handset path scaled from the 40x40 SVG viewBox
             val handset = Path().apply {
                 moveTo(13.5f * s, 9.5f * s)
                 cubicTo(14.3f * s, 9.5f * s, 15.05f * s, 9.95f * s, 15.4f * s, 10.68f * s)
@@ -1005,7 +860,6 @@ internal fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
             }
             drawPath(path = handset, color = Color.White)
 
-            // Inner cyan signal arc
             drawArc(
                 color = GlassSecondary,
                 startAngle = -90f,
@@ -1015,7 +869,6 @@ internal fun QuadCallLogoBadge(modifier: Modifier = Modifier) {
                 size = Size(11f * s, 11f * s),
                 style = Stroke(width = 2.2f * s, cap = StrokeCap.Round)
             )
-            // Outer cyan signal arc
             drawArc(
                 color = GlassSecondary.copy(alpha = 0.7f),
                 startAngle = -90f,
@@ -1037,7 +890,6 @@ private fun GoogleGIcon(modifier: Modifier = Modifier) {
         val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
         val topLeft = Offset(inset, inset)
 
-        // Red top-left/top arc
         drawArc(
             color = Color(0xFFEA4335),
             startAngle = -145f,
@@ -1047,7 +899,6 @@ private fun GoogleGIcon(modifier: Modifier = Modifier) {
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
         )
-        // Yellow left arc
         drawArc(
             color = Color(0xFFFBBC05),
             startAngle = 145f,
@@ -1057,7 +908,6 @@ private fun GoogleGIcon(modifier: Modifier = Modifier) {
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
         )
-        // Green bottom arc
         drawArc(
             color = Color(0xFF34A853),
             startAngle = 38f,
@@ -1067,7 +917,6 @@ private fun GoogleGIcon(modifier: Modifier = Modifier) {
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
         )
-        // Blue right arc
         drawArc(
             color = Color(0xFF4285F4),
             startAngle = -5f,
@@ -1077,7 +926,6 @@ private fun GoogleGIcon(modifier: Modifier = Modifier) {
             size = arcSize,
             style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
         )
-        // Blue horizontal bar
         drawLine(
             color = Color(0xFF4285F4),
             start = Offset(size.width * 0.50f, size.height * 0.50f),

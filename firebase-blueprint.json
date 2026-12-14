@@ -6,7 +6,9 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "uid": { "type": "string", "description": "Firebase Auth UID alias" },
         "displayName": { "type": "string", "description": "Display name shown in calls" },
+        "name": { "type": "string", "description": "Google account display name" },
         "email": { "type": "string", "description": "Private user email" },
         "dialCode": { "type": "string", "description": "6-digit personal QuadCall dial code" },
         "photoUrl": { "type": "string", "description": "Optional profile photo URL" },

@@ -89,11 +89,18 @@ class QuadCallRepository(
         )
     }
 
-    suspend fun ensureUserProfile(): Result<UserProfile> {
+    suspend fun ensureUserProfile(preferredEmail: String? = null): Result<UserProfile> {
         val currentUser = auth.currentUser
             ?: return Result.failure(IllegalStateException("Not signed in"))
         val uid = currentUser.uid
         val userPath = "users/$uid"
+        val cleanPreferredEmail = preferredEmail?.trim()?.takeIf { it.contains("@") }?.take(160)
+        val authEmail = cleanPreferredEmail
+            ?: currentUser.email?.takeIf { it.isNotBlank() }?.take(160)
+        val authDisplayName = (currentUser.displayName?.takeIf { it.isNotBlank() }
+            ?: authEmail?.substringBefore("@")
+            ?: "QuadCall User").take(60)
+        val authPhotoUrl = currentUser.photoUrl?.toString()?.takeIf { it.isNotBlank() }?.take(500)
         return try {
             val docRef = db.collection("users").document(uid)
             val snap = docRef.get().await()
@@ -103,44 +110,62 @@ class QuadCallRepository(
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
                 if (existing != null) {
+                    val resolvedEmail = cleanPreferredEmail ?: existing.email?.takeIf { it.isNotBlank() } ?: authEmail
+                    val syncUpdates = mutableMapOf<String, Any>()
+                    if (existing.uid != uid) syncUpdates["uid"] = uid
+                    if (existing.name.isBlank()) syncUpdates["name"] = existing.displayName.ifBlank { authDisplayName }.take(60)
+                    if (resolvedEmail != null && existing.email != resolvedEmail) syncUpdates["email"] = resolvedEmail
+                    if (authPhotoUrl != null && existing.photoUrl != authPhotoUrl) syncUpdates["photoUrl"] = authPhotoUrl
+                    if (syncUpdates.isNotEmpty()) {
+                        syncUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                        docRef.update(syncUpdates).await()
+                    }
                     ensureDialCodeRegistered(uid, existing.displayName, existing.dialCode)
                     existing.phoneHash?.takeIf { it.length == 64 }?.let { hash ->
                         ensurePhoneHashRegistered(uid, existing.displayName, existing.dialCode, hash)
                     }
-                    return Result.success(existing)
+                    return Result.success(
+                        existing.copy(
+                            uid = uid,
+                            name = existing.name.ifBlank { existing.displayName.ifBlank { authDisplayName } },
+                            email = resolvedEmail,
+                            photoUrl = authPhotoUrl ?: existing.photoUrl
+                        )
+                    )
                 }
             }
-            val displayName = (currentUser.displayName?.takeIf { it.isNotBlank() }
-                ?: currentUser.email?.substringBefore("@")
-                ?: "QuadCall User").take(60)
             val dialCode = generateDeterministicSixDigitCode(uid)
             val authPhone = currentUser.phoneNumber?.let { PhoneNumberHelper.normalizeToE164(it) }
                 ?.takeIf { it.length in 7..20 }
             val authPhoneHash = authPhone?.let { PhoneNumberHelper.hashPhoneE164(it) }
             val payload = mapOf(
                 "userId" to uid,
-                "displayName" to displayName,
-                "email" to currentUser.email?.take(160),
+                "uid" to uid,
+                "displayName" to authDisplayName,
+                "name" to authDisplayName,
+                "email" to authEmail,
                 "dialCode" to dialCode,
-                "photoUrl" to currentUser.photoUrl?.toString()?.take(500),
+                "photoUrl" to authPhotoUrl,
                 "phoneNumber" to authPhone,
                 "phoneHash" to authPhoneHash,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             docRef.set(payload).await()
-            ensureDialCodeRegistered(uid, displayName, dialCode)
+            ensureDialCodeRegistered(uid, authDisplayName, dialCode)
             if (authPhoneHash != null) {
-                ensurePhoneHashRegistered(uid, displayName, dialCode, authPhoneHash)
+                ensurePhoneHashRegistered(uid, authDisplayName, dialCode, authPhoneHash)
             }
             Result.success(
                 UserProfile(
                     id = uid,
                     userId = uid,
-                    displayName = displayName,
-                    email = currentUser.email,
+                    uid = uid,
+                    displayName = authDisplayName,
+                    name = authDisplayName,
+                    email = authEmail,
                     dialCode = dialCode,
-                    photoUrl = currentUser.photoUrl?.toString(),
+                    photoUrl = authPhotoUrl,
                     phoneNumber = authPhone,
                     phoneHash = authPhoneHash
                 )
@@ -153,7 +178,13 @@ class QuadCallRepository(
         }
     }
 
-    suspend fun linkPhoneNumber(rawPhone: String, countryIso: String): Result<UserProfile> {
+    suspend fun linkPhoneNumber(
+        rawPhone: String,
+        countryIso: String,
+        fcmToken: String? = null,
+        preferredEmail: String? = null
+    ): Result<UserProfile> {
+        val currentUser = auth.currentUser
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -170,7 +201,7 @@ class QuadCallRepository(
             val userRef = db.collection("users").document(uid)
             val snap = userRef.get().await()
             val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?: ensureUserProfile().getOrThrow()
+                ?: ensureUserProfile(preferredEmail).getOrThrow()
 
             val oldHash = existing.phoneHash
             if (!oldHash.isNullOrBlank() && oldHash != newHash && oldHash.length == 64) {
@@ -179,23 +210,54 @@ class QuadCallRepository(
                 }
             }
 
-            userRef.update(
-                mapOf(
-                    "phoneNumber" to normalized,
-                    "phoneHash" to newHash,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val cleanPreferredEmail = preferredEmail?.trim()?.takeIf { it.contains("@") }?.take(160)
+            val resolvedEmail = (cleanPreferredEmail
+                ?: existing.email?.takeIf { it.isNotBlank() }
+                ?: currentUser?.email?.takeIf { it.isNotBlank() })?.take(160)
+            val resolvedName = (existing.displayName.takeIf { it.isNotBlank() }
+                ?: existing.name.takeIf { it.isNotBlank() }
+                ?: currentUser?.displayName?.takeIf { it.isNotBlank() }
+                ?: resolvedEmail?.substringBefore("@")
+                ?: "QuadCall User").take(60)
+            val resolvedPhoto = (currentUser?.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+                ?: existing.photoUrl?.takeIf { it.isNotBlank() })?.take(500)
+            val cleanFcmToken = fcmToken?.trim()?.takeIf { it.length >= 10 }?.take(512)
+                ?: existing.fcmToken?.trim()?.takeIf { it.length >= 10 }?.take(512)
+
+            val updates = mutableMapOf<String, Any>(
+                "uid" to uid,
+                "displayName" to resolvedName,
+                "name" to resolvedName,
+                "phoneNumber" to normalized,
+                "phoneHash" to newHash,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (resolvedEmail != null) updates["email"] = resolvedEmail
+            if (resolvedPhoto != null) updates["photoUrl"] = resolvedPhoto
+            if (cleanFcmToken != null) updates["fcmToken"] = cleanFcmToken
+
+            userRef.update(updates).await()
 
             ensurePhoneHashRegistered(
                 uid = uid,
-                displayName = existing.displayName,
+                displayName = resolvedName,
                 dialCode = existing.dialCode,
                 phoneHash = newHash,
                 updateIfExists = true
             )
 
-            Result.success(existing.copy(phoneNumber = normalized, phoneHash = newHash))
+            Result.success(
+                existing.copy(
+                    uid = uid,
+                    displayName = resolvedName,
+                    name = resolvedName,
+                    email = resolvedEmail,
+                    photoUrl = resolvedPhoto,
+                    phoneNumber = normalized,
+                    phoneHash = newHash,
+                    fcmToken = cleanFcmToken
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

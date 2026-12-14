@@ -1,164 +1,180 @@
 package com.example.ui.auth
 
-import android.util.Patterns
 import com.example.BuildConfig
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
-enum class EmailOtpProvider {
-    BREVO,
-    RESEND
+data class SendGridRuntimeConfig(
+    val apiKey: String,
+    val fromEmail: String,
+    val fromName: String = EmailOtpConfig.SENDGRID_FROM_NAME
+) {
+    override fun toString(): String =
+        "SendGridRuntimeConfig(fromEmail=$fromEmail, fromName=$fromName, apiKey=***)"
 }
 
-data class EmailOtpRuntimeConfig(
-    val apiKey: String,
-    val fromAddress: String,
-    val provider: EmailOtpProvider
-)
-
-sealed interface EmailOtpConfigStatus {
-    data class Ready(val config: EmailOtpRuntimeConfig) : EmailOtpConfigStatus
-    data class MissingOrPlaceholder(val reason: String) : EmailOtpConfigStatus
+sealed interface SendGridConfigStatus {
+    data class Ready(val config: SendGridRuntimeConfig) : SendGridConfigStatus
+    data class MissingOrPlaceholder(val reason: String) : SendGridConfigStatus
 }
 
 object EmailOtpConfig {
 
+    const val SENDGRID_ENDPOINT = "https://api.sendgrid.com/v3/mail/send"
+    const val SENDGRID_FROM_NAME = "QuadCall"
+    const val OTP_SUBJECT = "Your QuadCall Verification Code"
+
+    private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val PLACEHOLDER_VALUES = setOf(
+        "MY_SENDGRID_API_KEY",
         "MY_EMAIL_OTP_API_KEY",
-        "MY_OTP_FROM_EMAIL"
+        "MY_OTP_FROM_EMAIL",
+        "SENDGRID_API_KEY_HERE"
     )
 
-    fun fromBuildConfig(): EmailOtpConfigStatus {
+    fun fromBuildConfig(): SendGridConfigStatus {
         return validate(
-            rawApiKey = BuildConfig.EMAIL_OTP_PROVIDER_API_KEY,
-            rawFromAddress = BuildConfig.EMAIL_OTP_FROM_ADDRESS
+            rawApiKey = BuildConfig.SENDGRID_API_KEY,
+            rawFromAddress = BuildConfig.SENDGRID_FROM_EMAIL
         )
     }
 
-    fun validate(rawApiKey: String?, rawFromAddress: String?): EmailOtpConfigStatus {
+    fun validate(rawApiKey: String?, rawFromAddress: String?): SendGridConfigStatus {
         val apiKey = rawApiKey?.trim().orEmpty()
         val fromAddress = rawFromAddress?.trim().orEmpty()
 
-        if (apiKey.isBlank() || fromAddress.isBlank()) {
-            return EmailOtpConfigStatus.MissingOrPlaceholder(
-                "Configure EMAIL_OTP_PROVIDER_API_KEY and EMAIL_OTP_FROM_ADDRESS in AI Studio Secrets or deploy Cloud Function sendGoogleLoginOtp."
+        if (apiKey.isBlank() || isPlaceholder(apiKey)) {
+            return SendGridConfigStatus.MissingOrPlaceholder(
+                "Add SENDGRID_API_KEY in the AI Studio Secrets panel and rebuild to send OTP emails."
             )
         }
-        if (isPlaceholder(apiKey) || isPlaceholder(fromAddress)) {
-            return EmailOtpConfigStatus.MissingOrPlaceholder(
-                "Email OTP provider secrets still use placeholder values."
+        if (!apiKey.startsWith("SG.") || apiKey.length < 20) {
+            return SendGridConfigStatus.MissingOrPlaceholder(
+                "SENDGRID_API_KEY must be a valid SendGrid API key (starts with SG.)."
             )
         }
-        if (!Patterns.EMAIL_ADDRESS.matcher(fromAddress).matches()) {
-            return EmailOtpConfigStatus.MissingOrPlaceholder(
-                "EMAIL_OTP_FROM_ADDRESS must be a valid verified sender email."
+        if (fromAddress.isBlank() || isPlaceholder(fromAddress) || !EMAIL_REGEX.matches(fromAddress)) {
+            return SendGridConfigStatus.MissingOrPlaceholder(
+                "SENDGRID_FROM_EMAIL must be a valid verified sender email."
             )
         }
 
-        val provider = if (apiKey.startsWith("re_")) {
-            EmailOtpProvider.RESEND
-        } else {
-            EmailOtpProvider.BREVO
-        }
-        return EmailOtpConfigStatus.Ready(
-            EmailOtpRuntimeConfig(
+        return SendGridConfigStatus.Ready(
+            SendGridRuntimeConfig(
                 apiKey = apiKey,
-                fromAddress = fromAddress,
-                provider = provider
+                fromEmail = fromAddress,
+                fromName = SENDGRID_FROM_NAME
             )
         )
     }
 
+    fun buildSendGridPayloadJson(
+        toEmail: String,
+        otpCode: String,
+        fromEmail: String = BuildConfig.SENDGRID_FROM_EMAIL,
+        fromName: String = SENDGRID_FROM_NAME
+    ): String {
+        val cleanTo = toEmail.trim()
+        val cleanOtp = otpCode.filter { it.isDigit() }.take(6)
+        val cleanFromEmail = fromEmail.trim()
+        val bodyText = "Your QuadCall OTP is: $cleanOtp. Valid for 5 minutes."
+
+        return buildString {
+            append("{\"personalizations\":[{\"to\":[{\"email\":")
+            append(escapeJsonString(cleanTo))
+            append("}]}],\"from\":{\"email\":")
+            append(escapeJsonString(cleanFromEmail))
+            append(",\"name\":")
+            append(escapeJsonString(fromName))
+            append("},\"subject\":")
+            append(escapeJsonString(OTP_SUBJECT))
+            append(",\"content\":[{\"type\":\"text/plain\",\"value\":")
+            append(escapeJsonString(bodyText))
+            append("}]}")
+        }
+    }
+
+    private fun escapeJsonString(value: String): String {
+        val sb = StringBuilder(value.length + 2)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch.code < 0x20) {
+                    sb.append("\\u%04x".format(ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
     suspend fun sendOtpEmail(
-        config: EmailOtpRuntimeConfig,
+        config: SendGridRuntimeConfig,
         toEmail: String,
         otpCode: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val subject = "$otpCode is your QuadCall login verification code"
-            val textBody = "Your QuadCall Google login OTP is $otpCode. It expires in 10 minutes. " +
-                "If you did not request this, you can safely ignore this email."
-            val htmlBody = """
-                <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0d1228;color:#dde1ff;border-radius:16px;">
-                  <h2 style="margin:0 0 12px;color:#4cd7f6;">QuadCall Verification</h2>
-                  <p style="margin:0 0 16px;color:#c3c6d7;">Enter this 6-digit OTP to finish signing in with Google:</p>
-                  <div style="font-size:32px;font-weight:700;letter-spacing:8px;padding:14px 20px;background:#191e35;border:1px solid #4cd7f6;border-radius:12px;text-align:center;color:#ffffff;">
-                    $otpCode
-                  </div>
-                  <p style="margin:16px 0 0;font-size:12px;color:#8d90a0;">This code expires in 10 minutes.</p>
-                </div>
-            """.trimIndent()
+        try {
+            val cleanTo = toEmail.trim()
+            if (!EMAIL_REGEX.matches(cleanTo)) {
+                return@withContext Result.failure(IllegalArgumentException("Enter a valid email address."))
+            }
+            val payloadJson = buildSendGridPayloadJson(
+                toEmail = cleanTo,
+                otpCode = otpCode,
+                fromEmail = config.fromEmail,
+                fromName = config.fromName
+            )
+            val request = Request.Builder()
+                .url(SENDGRID_ENDPOINT)
+                .header("Authorization", "Bearer ${config.apiKey}")
+                .header("Content-Type", "application/json")
+                .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
 
-            val (endpoint, payloadJson) = when (config.provider) {
-                EmailOtpProvider.BREVO -> {
-                    val body = JSONObject().apply {
-                        put("sender", JSONObject().apply {
-                            put("name", "QuadCall")
-                            put("email", config.fromAddress)
-                        })
-                        put("to", JSONArray().put(JSONObject().apply {
-                            put("email", toEmail)
-                        }))
-                        put("subject", subject)
-                        put("htmlContent", htmlBody)
-                        put("textContent", textBody)
-                    }.toString()
-                    "https://api.brevo.com/v3/smtp/email" to body
-                }
-                EmailOtpProvider.RESEND -> {
-                    val body = JSONObject().apply {
-                        put("from", "QuadCall <${config.fromAddress}>")
-                        put("to", JSONArray().put(toEmail))
-                        put("subject", subject)
-                        put("html", htmlBody)
-                        put("text", textBody)
-                    }.toString()
-                    "https://api.resend.com/emails" to body
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    Result.success(Unit)
+                } else {
+                    val rawError = response.body?.string().orEmpty().take(240)
+                    Result.failure(
+                        IOException("SendGrid delivery failed (HTTP ${response.code}): ${rawError.ifBlank { response.message }}")
+                    )
                 }
             }
-
-            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                when (config.provider) {
-                    EmailOtpProvider.BREVO -> setRequestProperty("api-key", config.apiKey)
-                    EmailOtpProvider.RESEND -> setRequestProperty("Authorization", "Bearer ${config.apiKey}")
-                }
-            }
-
-            try {
-                OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payloadJson)
-                    writer.flush()
-                }
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    val errStream = connection.errorStream ?: connection.inputStream
-                    val responseText = errStream?.use { stream ->
-                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
-                    }.orEmpty()
-                    error("Email delivery failed ($code): ${responseText.take(200)}")
-                }
-            } finally {
-                connection.disconnect()
-            }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
     private fun isPlaceholder(value: String): Boolean {
         val upper = value.uppercase()
         return upper in PLACEHOLDER_VALUES ||
+            upper.startsWith("MY_SENDGRID") ||
             upper.startsWith("MY_EMAIL_") ||
             upper.startsWith("MY_OTP_") ||
             upper.startsWith("TODO")

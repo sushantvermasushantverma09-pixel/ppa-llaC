@@ -82,7 +82,8 @@ class QuadCallViewModel(
     private val repository: QuadCallRepository,
     private val prefsRepository: UserPreferencesRepository,
     private val appContext: Context,
-    val currentUserId: String
+    val currentUserId: String,
+    private val preferredEmail: String? = null
 ) : ViewModel() {
 
     private val settingsSyncMutex = Mutex()
@@ -152,6 +153,12 @@ class QuadCallViewModel(
 
     private val _pendingWhatsAppInvite = MutableStateFlow<PendingWhatsAppInvite?>(null)
     val pendingWhatsAppInvite: StateFlow<PendingWhatsAppInvite?> = _pendingWhatsAppInvite.asStateFlow()
+
+    private val _isSavingPhone = MutableStateFlow(false)
+    val isSavingPhone: StateFlow<Boolean> = _isSavingPhone.asStateFlow()
+
+    private val _phoneConfirmError = MutableStateFlow<String?>(null)
+    val phoneConfirmError: StateFlow<String?> = _phoneConfirmError.asStateFlow()
 
     val callHistory: StateFlow<UiState<List<CallHistoryItem>>> = combine(
         repository.observeCallHistory(currentUserId),
@@ -268,7 +275,7 @@ class QuadCallViewModel(
     init {
         ChatNotificationHelper.ensureMessageChannel(appContext)
         viewModelScope.launch {
-            repository.ensureUserProfile().onFailure { err ->
+            repository.ensureUserProfile(preferredEmail).onFailure { err ->
                 _toastEvents.tryEmit(err.localizedMessage ?: "Failed to sync user profile")
             }
             syncFcmRegistrationToken()
@@ -738,10 +745,36 @@ class QuadCallViewModel(
         }
     }
 
+    fun clearPhoneConfirmError() {
+        _phoneConfirmError.value = null
+    }
+
+    fun confirmAndSavePhoneNumber(rawPhone: String) {
+        if (_isSavingPhone.value) return
+        viewModelScope.launch {
+            _isSavingPhone.value = true
+            _phoneConfirmError.value = null
+            val iso = PhoneNumberHelper.resolveDefaultCountryIso(appContext)
+            val fcmToken = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            repository.linkPhoneNumber(rawPhone, iso, fcmToken = fcmToken, preferredEmail = preferredEmail)
+                .onSuccess { updated ->
+                    _toastEvents.tryEmit("Saved ${updated.phoneNumber} for Phonebook Sync")
+                    if (_hasContactsPermission.value) {
+                        syncPhonebookContacts(granted = true)
+                    }
+                }
+                .onFailure { err ->
+                    _phoneConfirmError.value = err.localizedMessage ?: "Failed to save phone number"
+                }
+            _isSavingPhone.value = false
+        }
+    }
+
     fun linkMyPhoneNumber(rawPhone: String) {
         viewModelScope.launch {
             val iso = PhoneNumberHelper.resolveDefaultCountryIso(appContext)
-            repository.linkPhoneNumber(rawPhone, iso)
+            val fcmToken = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            repository.linkPhoneNumber(rawPhone, iso, fcmToken = fcmToken, preferredEmail = preferredEmail)
                 .onSuccess { updated ->
                     _toastEvents.tryEmit("Linked ${updated.phoneNumber} to QuadCall")
                     if (_hasContactsPermission.value) {

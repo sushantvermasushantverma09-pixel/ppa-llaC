@@ -61,12 +61,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.R
 import com.example.data.model.AppPreferences
 import com.example.data.model.ThemeMode
 import com.example.rtc.AudioAppliedDiagnostics
 import com.example.rtc.LiveKitConfigStatus
+import com.example.ui.auth.GoogleAvatarCircle
 import com.example.ui.components.AudioAppliedSettingsCard
 import com.example.ui.components.BackgroundCallReadinessDialog
 import com.example.util.BackgroundCallReadinessHelper
@@ -74,7 +78,9 @@ import com.example.util.BackgroundCallReadinessHelper
 @Composable
 fun SettingsScreen(
     preferences: AppPreferences,
+    userDisplayName: String? = null,
     userEmail: String?,
+    userPhotoUrl: String? = null,
     linkedPhoneNumber: String?,
     liveKitConfigStatus: LiveKitConfigStatus,
     audioDiagnostics: AudioAppliedDiagnostics = AudioAppliedDiagnostics(),
@@ -99,6 +105,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showPhoneDialog by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
     var showReadinessDialog by remember { mutableStateOf(false) }
     var readinessStatus by remember {
         mutableStateOf(BackgroundCallReadinessHelper.readStatus(context))
@@ -126,6 +133,97 @@ fun SettingsScreen(
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
+
+        val resolvedName = userDisplayName?.takeIf { it.isNotBlank() }
+            ?: userEmail?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.settings_google_account_title)
+
+        // Signed-In Google Account Header Card
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_account_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    GoogleAvatarCircle(
+                        name = resolvedName,
+                        photoUrl = userPhotoUrl,
+                        sizeDp = 56
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = resolvedName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("settings_account_name")
+                        )
+                        if (!userEmail.isNullOrBlank()) {
+                            Text(
+                                text = userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("settings_account_email")
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneAndroid,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            text = linkedPhoneNumber?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.settings_phone_not_linked),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (linkedPhoneNumber.isNullOrBlank()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.testTag("settings_account_phone")
+                        )
+                    }
+                    TextButton(
+                        onClick = { showPhoneDialog = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_link_phone_button")
+                    ) {
+                        Text(if (linkedPhoneNumber.isNullOrBlank()) "Link Number" else "Edit")
+                    }
+                }
+            }
+        }
 
         val controlsEnabled = !preferences.settingsLocked
 
@@ -487,7 +585,7 @@ fun SettingsScreen(
             }
         }
 
-        // Account & Sign Out
+        // Sign Out Action Card
         Card(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -496,34 +594,8 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Signed in as ${userEmail ?: "Google Account"}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (linkedPhoneNumber.isNullOrBlank()) {
-                            "Phone: Not linked yet"
-                        } else {
-                            "Phone: $linkedPhoneNumber"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { showPhoneDialog = true },
-                        modifier = Modifier.testTag("settings_link_phone_button")
-                    ) {
-                        Text(if (linkedPhoneNumber.isNullOrBlank()) "Link Number" else "Change")
-                    }
-                }
                 Button(
-                    onClick = onSignOut,
+                    onClick = { showSignOutDialog = true },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
@@ -541,8 +613,45 @@ fun SettingsScreen(
         }
     }
 
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            title = { Text(stringResource(R.string.settings_sign_out_dialog_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.settings_sign_out_dialog_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_sign_out_button")
+                ) {
+                    Text(stringResource(R.string.settings_sign_out_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutDialog = false },
+                    modifier = Modifier.testTag("cancel_sign_out_button")
+                ) {
+                    Text(stringResource(R.string.settings_sign_out_cancel))
+                }
+            }
+        )
+    }
+
     if (showPhoneDialog) {
-        var phoneDraft by remember { mutableStateOf(linkedPhoneNumber.orEmpty()) }
+        var phoneDraft by remember { mutableStateOf(linkedPhoneNumber?.takeIf { it.isNotBlank() } ?: "+91 ") }
         AlertDialog(
             onDismissRequest = { showPhoneDialog = false },
             title = { Text("Link Phone Number") },
