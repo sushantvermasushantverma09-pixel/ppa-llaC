@@ -27,7 +27,25 @@ data class QuadCallExtraColors(
     val endCallRed: Color,
     val mutedText: Color,
     val glassSurface: Color,
-    val cyanGlow: Color
+    val cyanGlow: Color,
+    val homeBgTop: Color,
+    val homeBgMid: Color,
+    val homeBgBottom: Color,
+    val homeCard: Color,
+    val homeCardBorder: Color,
+    val homeActionGradTop: Color,
+    val homeActionGradBottom: Color,
+    val homeActionBorder: Color,
+    val homeChatGradStart: Color,
+    val homeChatGradEnd: Color,
+    val homeChatBorder: Color,
+    val homeAvatarGradStart: Color,
+    val homeAvatarGradEnd: Color,
+    val homeAvatarBorder: Color,
+    val homeSilver: Color,
+    val homeCyan: Color,
+    val homeNavBg: Color,
+    val homeNavSelectedPill: Color
 )
 
 val LocalQuadCallColors = staticCompositionLocalOf {
@@ -39,7 +57,25 @@ val LocalQuadCallColors = staticCompositionLocalOf {
         endCallRed = CallDeclineRed,
         mutedText = GlassOnSurfaceVariant,
         glassSurface = GlassSurfaceContainer.copy(alpha = 0.72f),
-        cyanGlow = GlassSecondary
+        cyanGlow = GlassSecondary,
+        homeBgTop = HomeBgTop,
+        homeBgMid = HomeBgMid,
+        homeBgBottom = HomeBgBottom,
+        homeCard = HomeCardSurface,
+        homeCardBorder = HomeCardBorder,
+        homeActionGradTop = HomeActionGradTop,
+        homeActionGradBottom = HomeActionGradBottom,
+        homeActionBorder = HomeActionBorder,
+        homeChatGradStart = HomeChatGradStart,
+        homeChatGradEnd = HomeChatGradEnd,
+        homeChatBorder = HomeChatBorder,
+        homeAvatarGradStart = HomeAvatarGradStart,
+        homeAvatarGradEnd = HomeAvatarGradEnd,
+        homeAvatarBorder = HomeAvatarBorder,
+        homeSilver = HomeSilver,
+        homeCyan = HomeCyan,
+        homeNavBg = HomeNavBg,
+        homeNavSelectedPill = HomeNavSelectedPill
     )
 }
 
@@ -110,7 +146,25 @@ private val DarkExtraColors = QuadCallExtraColors(
     endCallRed = CallDeclineRed,
     mutedText = GlassOnSurfaceVariant,
     glassSurface = GlassSurfaceContainer.copy(alpha = 0.72f),
-    cyanGlow = GlassSecondary
+    cyanGlow = GlassSecondary,
+    homeBgTop = HomeBgTop,
+    homeBgMid = HomeBgMid,
+    homeBgBottom = HomeBgBottom,
+    homeCard = HomeCardSurface,
+    homeCardBorder = HomeCardBorder,
+    homeActionGradTop = HomeActionGradTop,
+    homeActionGradBottom = HomeActionGradBottom,
+    homeActionBorder = HomeActionBorder,
+    homeChatGradStart = HomeChatGradStart,
+    homeChatGradEnd = HomeChatGradEnd,
+    homeChatBorder = HomeChatBorder,
+    homeAvatarGradStart = HomeAvatarGradStart,
+    homeAvatarGradEnd = HomeAvatarGradEnd,
+    homeAvatarBorder = HomeAvatarBorder,
+    homeSilver = HomeSilver,
+    homeCyan = HomeCyan,
+    homeNavBg = HomeNavBg,
+    homeNavSelectedPill = HomeNavSelectedPill
 )
 
 private val LightExtraColors = QuadCallExtraColors(
@@ -121,7 +175,25 @@ private val LightExtraColors = QuadCallExtraColors(
     endCallRed = Color(0xFFDC2626),
     mutedText = LightOnSurfaceVariant,
     glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
-    cyanGlow = LightSecondary
+    cyanGlow = LightSecondary,
+    homeBgTop = LightBackground,
+    homeBgMid = LightSurfaceVariant,
+    homeBgBottom = LightOutline,
+    homeCard = LightSurface,
+    homeCardBorder = LightOutline,
+    homeActionGradTop = LightSurface,
+    homeActionGradBottom = LightSurfaceVariant,
+    homeActionBorder = LightOutline,
+    homeChatGradStart = LightSurface,
+    homeChatGradEnd = LightSurfaceVariant,
+    homeChatBorder = LightOutline,
+    homeAvatarGradStart = LightPrimary,
+    homeAvatarGradEnd = Color(0xFF1E40AF),
+    homeAvatarBorder = Color(0xFF93C5FD),
+    homeSilver = LightOnSurfaceVariant,
+    homeCyan = LightSecondary,
+    homeNavBg = LightSurface,
+    homeNavSelectedPill = LightSecondaryContainer
 )
 
 val QuadCallShapes = Shapes(

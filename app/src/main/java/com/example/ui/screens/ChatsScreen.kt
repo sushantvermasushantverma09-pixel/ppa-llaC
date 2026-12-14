@@ -25,22 +25,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -66,19 +68,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.CallMode
 import com.example.data.model.ContactEntry
@@ -248,52 +254,35 @@ fun ChatsScreen(
             ?: "Q"
     }
 
-    val topGlowColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.09f)
-    val bottomGlowColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
-    val cardBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val searchFocusRequester = remember { FocusRequester() }
+    val cardBorderColor = extraColors.homeCardBorder
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        extraColors.homeBgTop,
+                        extraColors.homeBgMid,
+                        extraColors.homeBgBottom
+                    )
+                )
+            )
     ) {
-        // Subtle Glass Wave Ambient Backdrop matching the Home screen design
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(topGlowColor, Color.Transparent),
-                    center = Offset(w * 0.86f, h * 0.07f),
-                    radius = w * 0.72f
-                ),
-                center = Offset(w * 0.86f, h * 0.07f),
-                radius = w * 0.72f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(bottomGlowColor, Color.Transparent),
-                    center = Offset(w * 0.76f, h * 0.86f),
-                    radius = w * 0.78f
-                ),
-                center = Offset(w * 0.76f, h * 0.86f),
-                radius = w * 0.78f
-            )
-        }
-
         Column(modifier = Modifier.fillMaxSize()) {
             // Top App Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
+                    .padding(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     IconButton(
                         onClick = onOpenMenu,
@@ -304,7 +293,8 @@ fun ChatsScreen(
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = stringResource(R.string.chats_open_menu),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = extraColors.homeSilver,
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                     Column {
@@ -320,16 +310,15 @@ fun ChatsScreen(
                                 }
                                 withStyle(
                                     SpanStyle(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = FontWeight.Medium
+                                        color = extraColors.homeSilver,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 ) {
                                     append("Call")
                                 }
                             },
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFamily = WixMadeforDisplayFontFamily
-                            )
+                            fontSize = 28.sp,
+                            fontFamily = WixMadeforDisplayFontFamily
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -338,13 +327,13 @@ fun ChatsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = extraColors.homeSilver,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = stringResource(R.string.chats_e2ee_tagline),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                color = extraColors.homeSilver,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -354,7 +343,7 @@ fun ChatsScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (hasContactsPermission) {
                         IconButton(
@@ -368,13 +357,13 @@ fun ChatsScreen(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.secondary
+                                    color = extraColors.homeCyan
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.Sync,
                                     contentDescription = stringResource(R.string.action_refresh),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = extraColors.homeSilver
                                 )
                             }
                         }
@@ -388,21 +377,19 @@ fun ChatsScreen(
                             .testTag("chats_profile_avatar_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.size(44.dp)) {
-                            Surface(
-                                shape = CircleShape,
-                                color = extraColors.glassSurface,
-                                border = BorderStroke(1.dp, cardBorderColor),
-                                modifier = Modifier.size(44.dp)
+                        Box(modifier = Modifier.size(52.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .background(extraColors.homeCard, CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = userInitial,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Text(
+                                    text = userInitial,
+                                    fontSize = 23.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             Box(
                                 modifier = Modifier
@@ -410,7 +397,7 @@ fun ChatsScreen(
                                     .align(Alignment.BottomEnd)
                                     .clip(CircleShape)
                                     .background(CallAnswerGreen)
-                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                                    .border(2.dp, extraColors.homeBgTop, CircleShape)
                             )
                         }
                     }
@@ -425,73 +412,100 @@ fun ChatsScreen(
             ) {
                 // Pill Search Input
                 item {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.chats_search_placeholder),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { onSearchQueryChange("") },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = stringResource(R.string.chats_clear_search)
-                                    )
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = extraColors.glassSurface,
-                            unfocusedContainerColor = extraColors.glassSurface,
-                            focusedBorderColor = MaterialTheme.colorScheme.secondary,
-                            unfocusedBorderColor = cardBorderColor
-                        ),
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .testTag("chats_search_input")
-                    )
+                            .clip(RoundedCornerShape(30.dp))
+                            .background(extraColors.homeCard)
+                            .border(1.dp, extraColors.homeCardBorder, RoundedCornerShape(30.dp))
+                            .clickable { searchFocusRequester.requestFocus() }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = extraColors.homeSilver
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.chats_search_placeholder),
+                                    color = extraColors.homeSilver,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                singleLine = true,
+                                cursorBrush = SolidColor(extraColors.homeCyan),
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 15.sp
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .testTag("chats_search_input")
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.chats_clear_search),
+                                tint = extraColors.homeSilver,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSearchQueryChange("") }
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = stringResource(R.string.chats_search_placeholder),
+                                tint = extraColors.homeSilver,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        searchFocusRequester.requestFocus()
+                                    }
+                            )
+                        }
+                    }
                 }
 
-                // 4-Column Quick Actions Row (No Status / Story section)
+                // 4-Column Quick Actions Row
                 item {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         QuickActionTile(
                             icon = Icons.Rounded.Call,
                             label = stringResource(R.string.chats_action_new_call),
-                            glassColor = extraColors.glassSurface,
-                            borderColor = cardBorderColor,
+                            gradTop = extraColors.homeActionGradTop,
+                            gradBottom = extraColors.homeActionGradBottom,
+                            borderColor = extraColors.homeActionBorder,
+                            iconTint = extraColors.homeSilver,
                             testTag = "quick_action_new_call",
                             onClick = { showNewCallDialog = true },
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
-                            icon = Icons.Rounded.Group,
+                            icon = Icons.Rounded.Groups,
                             label = stringResource(R.string.chats_action_new_group),
-                            glassColor = extraColors.glassSurface,
-                            borderColor = cardBorderColor,
+                            gradTop = extraColors.homeActionGradTop,
+                            gradBottom = extraColors.homeActionGradBottom,
+                            borderColor = extraColors.homeActionBorder,
+                            iconTint = extraColors.homeSilver,
                             testTag = "quick_action_new_group",
                             onClick = { showCreateGroupDialog = true },
                             modifier = Modifier.weight(1f)
@@ -499,17 +513,21 @@ fun ChatsScreen(
                         QuickActionTile(
                             icon = Icons.Rounded.PersonAdd,
                             label = stringResource(R.string.chats_action_invite),
-                            glassColor = extraColors.glassSurface,
-                            borderColor = cardBorderColor,
+                            gradTop = extraColors.homeActionGradTop,
+                            gradBottom = extraColors.homeActionGradBottom,
+                            borderColor = extraColors.homeActionBorder,
+                            iconTint = extraColors.homeSilver,
                             testTag = "quick_action_invite",
                             onClick = { showInviteDialog = true },
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
-                            icon = Icons.Rounded.Shield,
+                            icon = Icons.Rounded.Security,
                             label = stringResource(R.string.chats_action_privacy),
-                            glassColor = extraColors.glassSurface,
-                            borderColor = cardBorderColor,
+                            gradTop = extraColors.homeActionGradTop,
+                            gradBottom = extraColors.homeActionGradBottom,
+                            borderColor = extraColors.homeActionBorder,
+                            iconTint = extraColors.homeSilver,
                             testTag = "quick_action_privacy",
                             onClick = { showPrivacyDialog = true },
                             modifier = Modifier.weight(1f)
@@ -620,35 +638,35 @@ fun ChatsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 18.dp, end = 8.dp, top = 4.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ChatBubble,
+                                imageVector = Icons.AutoMirrored.Rounded.Chat,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                tint = extraColors.homeSilver,
+                                modifier = Modifier.size(22.dp)
                             )
                             Text(
                                 text = stringResource(R.string.chats_section_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             if (showQuadCallOnly) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                                    color = extraColors.homeCyan.copy(alpha = 0.16f)
                                 ) {
                                     Text(
                                         text = stringResource(R.string.chats_filter_active_badge),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary,
+                                        color = extraColors.homeCyan,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -664,9 +682,9 @@ fun ChatsScreen(
                                 imageVector = Icons.AutoMirrored.Rounded.Sort,
                                 contentDescription = stringResource(R.string.chats_filter_toggle),
                                 tint = if (showQuadCallOnly) {
-                                    MaterialTheme.colorScheme.secondary
+                                    extraColors.homeCyan
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    extraColors.homeSilver
                                 }
                             )
                         }
@@ -700,8 +718,14 @@ fun ChatsScreen(
                     items(quadCallRows, key = { it.stableKey }) { row ->
                         QuadCallChatListRow(
                             item = row,
-                            glassColor = extraColors.glassSurface,
-                            borderColor = cardBorderColor,
+                            gradStart = extraColors.homeChatGradStart,
+                            gradEnd = extraColors.homeChatGradEnd,
+                            borderColor = extraColors.homeChatBorder,
+                            avatarStart = extraColors.homeAvatarGradStart,
+                            avatarEnd = extraColors.homeAvatarGradEnd,
+                            avatarBorder = extraColors.homeAvatarBorder,
+                            silverColor = extraColors.homeSilver,
+                            cyanColor = extraColors.homeCyan,
                             onClick = {
                                 onOpenChat(row.uid, row.displayName, row.dialCode, row.phoneDisplay)
                             }
@@ -854,132 +878,145 @@ fun ChatsScreen(
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
-    glassColor: Color,
+    gradTop: Color,
+    gradBottom: Color,
     borderColor: Color,
+    iconTint: Color,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = glassColor,
-        border = BorderStroke(1.dp, borderColor),
+    Column(
         modifier = modifier
-            .height(74.dp)
-            .testTag(testTag)
+            .height(114.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Brush.verticalGradient(listOf(gradTop, gradBottom)))
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(32.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun QuadCallChatListRow(
     item: ChatListRow.QuadCallUser,
-    glassColor: Color,
+    gradStart: Color,
+    gradEnd: Color,
     borderColor: Color,
+    avatarStart: Color,
+    avatarEnd: Color,
+    avatarBorder: Color,
+    silverColor: Color,
+    cyanColor: Color,
     onClick: () -> Unit
 ) {
     val initial = item.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "Q"
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        color = glassColor,
-        border = BorderStroke(1.dp, borderColor),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .testTag("chat_contact_row_${item.uid}")
+            .clip(RoundedCornerShape(22.dp))
+            .background(Brush.horizontalGradient(listOf(gradStart, gradEnd)))
+            .border(1.dp, borderColor, RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .padding(13.dp)
+            .testTag("chat_contact_row_${item.uid}"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(modifier = Modifier.size(48.dp)) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = initial,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .align(Alignment.BottomEnd)
-                        .clip(CircleShape)
-                        .background(CallAnswerGreen)
-                        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = item.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+        Box(modifier = Modifier.size(56.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .background(
+                        Brush.linearGradient(listOf(avatarStart, avatarEnd)),
+                        CircleShape
                     )
-                    Icon(
-                        imageVector = Icons.Rounded.Verified,
-                        contentDescription = "On QuadCall",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                    .border(2.dp, avatarBorder, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "Tap to chat or ring via LiveKit",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = initial,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
                 )
             }
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(CallAnswerGreen)
+                    .border(2.dp, gradEnd, CircleShape)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = item.displayName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Verified,
+                    contentDescription = "On QuadCall",
+                    tint = cyanColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = item.phoneDisplay,
+                color = silverColor,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = if (item.dialCode.isNotBlank()) "#${item.dialCode}" else "Encrypted",
+                color = silverColor,
+                fontSize = 11.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = Icons.Rounded.DoneAll,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                tint = cyanColor,
+                modifier = Modifier.size(19.dp)
             )
         }
     }
